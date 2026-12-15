@@ -98,7 +98,7 @@ def _select_labels(Y, drop):
 
 
 # ----------------------------------------------------------------------------- cache
-def _decode_square(path, size, device):
+def _decode_square(path, size, device, prep=()):
     """JPEG -> uint8 [3,size,size]: lado menor = size (antialias) + recorte central."""
     with open(path, "rb") as f:
         data = torch.frombuffer(bytearray(f.read()), dtype=torch.uint8)
@@ -106,15 +106,22 @@ def _decode_square(path, size, device):
         img = decode_jpeg(data, device=device, mode=ImageReadMode.RGB)
     except Exception:  # noqa: BLE001  (sem nvjpeg, CMYK etc.): decodifica na CPU
         img = decode_image(data, mode=ImageReadMode.RGB).to(device)
+    if prep:
+        from tmp.extras import geometric
+        img = geometric(img, prep)
     h, w = img.shape[-2:]
     s = size / min(h, w)
     nh, nw = max(size, round(h * s)), max(size, round(w * s))
     x = F.interpolate(img[None].float(), size=(nh, nw), mode="bilinear", antialias=True, align_corners=False)
     top, left = (nh - size) // 2, (nw - size) // 2
-    return x[0, :, top:top + size, left:left + size].round().clamp(0, 255).to(torch.uint8).cpu()
+    out = x[0, :, top:top + size, left:left + size].round().clamp(0, 255).to(torch.uint8).cpu()
+    if prep:
+        from tmp.extras import pixel
+        out = pixel(out, prep)
+    return out
 
 
-def _build_cache(img_dir, ids, size, device, cache_path):
+def _build_cache(img_dir, ids, size, device, cache_path, prep=()):
     missing = [i for i in ids if not os.path.exists(os.path.join(img_dir, i + ".jpg"))]
     if missing:
         raise FileNotFoundError(f"{len(missing)} imagens ausentes em {img_dir} (ex.: {missing[0]}.jpg)")
@@ -123,7 +130,7 @@ def _build_cache(img_dir, ids, size, device, cache_path):
     mm = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.uint8, shape=(len(ids), 3, size, size))
     with torch.no_grad():
         for k, i in enumerate(tqdm(ids, desc=f"cache {os.path.basename(cache_path)}")):
-            mm[k] = _decode_square(os.path.join(img_dir, i + ".jpg"), size, device).numpy()
+            mm[k] = _decode_square(os.path.join(img_dir, i + ".jpg"), size, device, prep).numpy()
     mm.flush()
     del mm
     os.replace(tmp, cache_path)
@@ -141,6 +148,11 @@ def load_split(cfg, split):
         sel = sorted(random.Random(cfg.seed).sample(range(len(ids)), cfg.subset))
         ids, Y, groups = [ids[i] for i in sel], Y[sel], [groups[i] for i in sel]
         tag = f"_sub{cfg.subset}"
+    prep = tuple(cfg.tmp or ())
+    if prep:
+        from tmp.extras import check, tag as prep_tag
+        check(prep)
+        tag += prep_tag(prep)
     cache = os.path.join(cfg.cache_dir, f"{split}_{cfg.cache_size}{tag}.npy")
     ids_file = cache.replace(".npy", ".json")
 
@@ -149,7 +161,7 @@ def load_split(cfg, split):
     if not valid:
         if os.path.exists(ids_file):
             os.remove(ids_file)
-        _build_cache(os.path.join(root, img_name), ids, cfg.cache_size, cfg.device, cache)
+        _build_cache(os.path.join(root, img_name), ids, cfg.cache_size, cfg.device, cache, prep)
         with open(ids_file, "w") as f:
             json.dump(ids, f)  # gravado por último: marca o cache como completo
 

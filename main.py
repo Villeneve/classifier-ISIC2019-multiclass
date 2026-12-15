@@ -63,6 +63,8 @@ def parse_args():
     ap.add_argument("--embedd", action="store_true",
                     help="concatena a idade/100 (via MLP 1-16-32) às features antes da camada de saída")
     ap.add_argument("--compile", action="store_true")
+    ap.add_argument("--tmp", nargs="*", default=None, metavar="FILTRO",
+                    help="extras opcionais (vinheta lesao pelos cor); sem argumentos, só grava preds.npz")
     ap.add_argument("--seed", type=int, default=Config.seed)
     a = ap.parse_args()
     return Config(data_root=a.data_root, gpu=a.gpu, out_dir=a.out_dir,
@@ -70,7 +72,7 @@ def parse_args():
                   epochs=a.epochs, lr=a.lr, patience=a.patience, monitor=a.monitor, freeze_epochs=a.freeze_epochs,
                   num_workers=a.num_workers, cache_ram=a.cache_ram, cache_dir=a.cache_dir, rebuild_cache=a.rebuild_cache, drop=sorted({"UNK", *a.drop}), subset=a.subset,
                   batch_size=a.batch_size, img_size=a.img_size, compile=a.compile, seed=a.seed, clear=a.clear,
-                  embedd=a.embedd)
+                  embedd=a.embedd, tmp=a.tmp)
 
 
 def run_info(cfg, counts, pos_weight):
@@ -129,6 +131,11 @@ def run_model(name, cfg):
     pv, yv, _ = predict(fwd, loaders["val"], device, size, desc="val")
     thrs = class_thresholds(yv, pv)
     pt, yt, _ = predict(fwd, loaders["test"], device, size, desc="test")
+    if cfg.tmp is not None:
+        from tmp.extras import save_preds
+        with open(os.path.join(cfg.out_dir, "split.json")) as f:
+            ids = json.load(f)
+        save_preds(os.path.join(out, "preds.npz"), classes, ids["val"], yv, pv, ids["test"], yt, pt)
     res = {"test_youden": multilabel_metrics(yt, pt, thrs, classes),
            "test_0.5": multilabel_metrics(yt, pt, 0.5, classes),
            "params": info.total_params, "run": run_info(cfg, counts, pos_weight)}
