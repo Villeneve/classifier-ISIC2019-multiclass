@@ -64,9 +64,15 @@ def parse_args():
                     help="concatena a idade/100 (via MLP 1-16-32) às features antes da camada de saída")
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--tmp", nargs="*", default=None, metavar="FILTRO",
-                    help="extras opcionais (vinheta lesao pelos cor); sem argumentos, só grava preds.npz")
+                    help="extras opcionais (vinheta lesao pelos cor); sem argumentos usa todos; none = nenhum")
     ap.add_argument("--seed", type=int, default=Config.seed)
     a = ap.parse_args()
+    if a.tmp is not None:
+        if not a.tmp:  # --tmp sozinho: todos os filtros
+            from tmp.filter import FILTERS
+            a.tmp = list(FILTERS)
+        elif a.tmp == ["none"]:
+            a.tmp = []
     return Config(data_root=a.data_root, gpu=a.gpu, out_dir=a.out_dir,
                   models=list(AVAILABLE_MODELS) if a.all else a.models, pretrained=not a.no_pretrained,
                   epochs=a.epochs, lr=a.lr, patience=a.patience, monitor=a.monitor, freeze_epochs=a.freeze_epochs,
