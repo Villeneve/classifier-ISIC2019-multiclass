@@ -163,12 +163,145 @@ def hair_mask(img, threshold=10, max_frac=0.15):
     return out
 
 
-def remove_hair(img, threshold=10):
-    """DullRazor: detecta os pelos e preenche os pixels por inpainting."""
-    mask = hair_mask(img, threshold)
+def inpaint(img, mask):
+    """Preenche os pixels de `mask` (não nulos) por inpainting de Telea; sem máscara, devolve uma cópia."""
+    mask = mask.astype(np.uint8)
     if not mask.any():
         return img.copy()
     return cv.inpaint(img, mask, 5, cv.INPAINT_TELEA)
+
+
+def remove_hair(img, threshold=10):
+    """DullRazor: detecta os pelos e preenche os pixels por inpainting."""
+    return inpaint(img, hair_mask(img, threshold))
+
+
+# ----------------------------------------------------------------------------- pelos no domínio da frequência
+@cache
+def _log_gabor_bank(h, w, wavelength, n_angles=12, sigma_angle=np.pi / 24, bandwidth=0.55):
+    """Banco de filtros log-Gabor orientados, no layout da FFT (sem fftshift): n arrays float32 [h, w, 2].
+
+    Cada filtro é **de um lado só** (cobre a orientação θ e não θ + π). Assim a resposta inversa é complexa: a
+    parte real é a resposta **par** (detector de linha, tipo chapéu mexicano alongado) e a imaginária a resposta
+    **ímpar** (detector de borda), o par em quadratura.
+
+    - Radial: log-Gabor centrado em 1/wavelength ciclos/pixel, com largura `bandwidth` (σ/f0 na escala log).
+      Não tem componente DC, então o brilho médio não influencia.
+    - Angular: gaussiana estreita (σ = 7,5°). Estreita em frequência = **comprida no espaço**: o filtro integra a
+      linha ao longo de ~wavelength / sin(σ) pixels, então só estruturas longas e retas respondem forte. É o
+      equivalente linear das aberturas com segmentos de reta de `hair_mask`.
+    """
+    fy = np.fft.fftfreq(h)[:, None]
+    fx = np.fft.fftfreq(w)[None, :]
+    rho = np.hypot(fx, fy)
+    rho[0, 0] = 1.0  # evita log(0); o DC é zerado abaixo
+    phi = np.arctan2(fy, fx)
+    f0 = 1.0 / wavelength
+    radial = np.exp(-(np.log(rho / f0) ** 2) / (2 * np.log(1 / bandwidth) ** 2))
+    radial[0, 0] = 0.0
+    bank = []
+    for i in range(n_angles):
+        theta = np.pi * i / n_angles
+        d = np.angle(np.exp(1j * (phi - theta)))  # diferença angular em (-π, π]
+        g = (radial * np.exp(-(d ** 2) / (2 * sigma_angle ** 2))).astype(np.float32)
+        bank.append(np.dstack([g, g]))  # mesmo ganho na parte real e na imaginária do espectro do OpenCV
+    return tuple(bank)
+
+
+def _line_response(gray, wavelength, n_angles=12):
+    """Resposta par (linha escura), |resposta ímpar| (borda) e índice da melhor orientação; [h, w] cada.
+
+    FFT do OpenCV em float32 (bem mais rápida que a do numpy, que trabalha em float64).
+    """
+    spec = cv.dft(gray.astype(np.float32), flags=cv.DFT_COMPLEX_OUTPUT)
+    even = np.full(gray.shape, -np.inf, np.float32)
+    odd = np.zeros(gray.shape, np.float32)
+    best = np.zeros(gray.shape, np.int32)
+    for i, g in enumerate(_log_gabor_bank(*gray.shape, wavelength, n_angles)):
+        r = cv.idft(cv.multiply(spec, g), flags=cv.DFT_SCALE | cv.DFT_COMPLEX_OUTPUT)
+        e = np.negative(r[..., 0])  # linha escura -> resposta par negativa, por isso o sinal
+        better = e > even
+        np.copyto(even, e, where=better)
+        np.copyto(odd, np.abs(r[..., 1]), where=better)
+        np.copyto(best, i, where=better)
+    return even, odd, best
+
+
+def _side_contrast(gray, ys, xs, theta, dist):
+    """Nos pixels (ys, xs): quanto os dois lados, a `dist` px na direção `theta` (a normal da linha), são mais
+    claros que o centro: min(lado1, lado2) - centro.
+
+    Numa linha escura os dois lados são claros (valor alto); na lateral de uma borda, como a da lesão, um dos
+    lados continua escuro (valor baixo). É o que separa pelo de borda.
+    """
+    dx, dy = dist * np.cos(theta), dist * np.sin(theta)
+    side = [_bilinear(gray, ys + sy, xs + sx) for sx, sy in ((dx, dy), (-dx, -dy))]
+    return np.minimum(*side) - gray[ys, xs]
+
+
+def _bilinear(img, y, x):
+    """Amostra `img` [h, w] nos pontos (y, x) em ponto flutuante, com interpolação bilinear e borda replicada."""
+    h, w = img.shape
+    y, x = np.clip(y, 0, h - 1), np.clip(x, 0, w - 1)
+    y0, x0 = np.minimum(y.astype(np.int64), h - 2).clip(0), np.minimum(x.astype(np.int64), w - 2).clip(0)
+    fy, fx = y - y0, x - x0
+    top = img[y0, x0] * (1 - fx) + img[y0, x0 + 1] * fx
+    bottom = img[y0 + 1, x0] * (1 - fx) + img[y0 + 1, x0 + 1] * fx
+    return top * (1 - fy) + bottom * fy
+
+
+@cache
+def _line_gain(h, w, wavelength, width):
+    """Resposta par a uma linha escura ideal de contraste 1: converte a resposta para níveis de cinza."""
+    img = np.zeros((h, w), np.float32)
+    c = w // 2
+    img[:, c - width // 2:c - width // 2 + width] = -1.0
+    even, _, _ = _line_response(img, wavelength)
+    return float(even[h // 2, c])
+
+
+def hair_mask_freq(img, threshold=10, max_frac=0.15):
+    """Máscara uint8 (0/255) dos pelos detectados no domínio da frequência (banco log-Gabor orientado).
+
+    Alternativa ao black-hat de `hair_mask`, para comparar. Um pixel é pelo quando, na melhor orientação:
+
+    1. a resposta par indica uma linha **escura** com contraste equivalente a mais de `threshold` níveis de cinza
+       (a resposta é calibrada numa linha ideal de ~3 px na escala fina e ~6 px na grossa, a 450 px);
+    2. a resposta par domina a ímpar (fase perto de π: centro de linha, não borda);
+    3. os **dois lados**, na normal à linha, são mais claros que o centro em mais de `threshold / 2` (na
+       lateral da borda de uma lesão só um lado é claro);
+
+    em duas escalas (pelos finos e grossos); depois, como em `hair_mask`: fora da borda preta, só componentes longos (≥ 3,5 kernels) e, se a máscara
+    passar de `max_frac` da imagem, nada é removido.
+    """
+    gray = cv.cvtColor(img, cv.COLOR_RGB2GRAY).astype(np.float32)
+    h, w = gray.shape
+    scale = min(h, w) / _REF
+    k = _odd(17 * scale)
+    blurred = cv.GaussianBlur(gray, (3, 3), 0)
+    mask = np.zeros((h, w), np.uint8)
+    # Duas escalas: período 8 px para pelos finos (2-5 px a 450 px) e 16 px para os grossos (5-9 px).
+    for wavelength, width in ((8 * scale, 3 * scale), (16 * scale, 6 * scale)):
+        even, odd, best = _line_response(gray, wavelength)
+        gain = _line_gain(h, w, wavelength, max(1, round(width)))
+        ys, xs = np.nonzero((even > threshold * gain) & (even > odd))
+        sides = _side_contrast(blurred, ys, xs, np.pi * best[ys, xs] / 12, wavelength / 2)
+        keep = sides > threshold / 2
+        mask[ys[keep], xs[keep]] = 1
+    edge = cv.dilate(border_mask(img).astype(np.uint8), np.ones((k, k), np.uint8))
+    mask[edge > 0] = 0
+    _, labels, stats, _ = cv.connectedComponentsWithStats(mask, connectivity=8)
+    long = np.maximum(stats[:, cv.CC_STAT_WIDTH], stats[:, cv.CC_STAT_HEIGHT]) >= 3.5 * k
+    long[0] = False
+    out = cv.dilate(long[labels].astype(np.uint8) * 255, np.ones((3, 3), np.uint8))
+    if (out > 0).mean() > max_frac:
+        return np.zeros_like(out)
+    return out
+
+
+def remove_hair_freq(img, threshold=10):
+    """Remoção de pelos com a máscara do domínio da frequência e o mesmo inpainting do DullRazor."""
+    return inpaint(img, hair_mask_freq(img, threshold))
 
 
 def segment_lesion(img):
@@ -227,7 +360,7 @@ def crop_lesion(img, margin=0.3, min_frac=0.7):
 # Fora do pipeline (decisão de 15/12/2026, ver docs/progresso.md): `crop_lesion` (caixa ainda erra e muda a
 # escala) e `shades_of_gray` (usado como augmentation de cor no treino, não como normalização).
 GEOMETRIC = {"vinheta": crop_vignette}
-PIXEL = {"pelos": remove_hair}
+PIXEL = {"pelos": remove_hair, "pelos_freq": remove_hair_freq}  # use um dos dois (apply recusa os dois juntos)
 FILTERS = (*GEOMETRIC, *PIXEL)
 
 
@@ -236,6 +369,8 @@ def apply(img, names, stage):
     unknown = set(names) - set(FILTERS)
     if unknown:
         raise ValueError(f"filtros desconhecidos: {sorted(unknown)} (opções: {', '.join(FILTERS)})")
+    if {"pelos", "pelos_freq"} <= set(names):
+        raise ValueError("use só um dos removedores de pelos: pelos ou pelos_freq")
     for name, fn in stage.items():
         if name in names:
             img = fn(img)

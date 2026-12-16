@@ -13,10 +13,10 @@ from engine.metrics import multilabel_metrics
 from models.factory import freeze_backbone_norm, set_backbone_trainable
 
 
-def _prep(x, y, device, size, train, aug_cor=0.0):
+def _prep(x, y, device, size, train, aug_cor=0.0, aug_fda=0.0, fda_gain=1.25):
     x = x.to(device, non_blocking=True)
     y = y.to(device, non_blocking=True)
-    x = augment_train(x, size, aug_cor) if train else preprocess_eval(x, size)
+    x = augment_train(x, size, aug_cor, aug_fda, fda_gain) if train else preprocess_eval(x, size)
     return x.contiguous(memory_format=torch.channels_last), y
 
 
@@ -59,7 +59,8 @@ def fit(model, fwd, loaders, cfg, size, pos_weight, classes, out_dir):
         run, n = 0.0, 0
         bar = tqdm(loaders["train"], desc=f"ep {ep + 1}/{cfg.epochs}", leave=False)
         for x, y, *extra in bar:
-            x, y = _prep(x, y, device, size, train=True, aug_cor=cfg.aug_cor)
+            x, y = _prep(x, y, device, size, train=True, aug_cor=cfg.aug_cor,
+                       aug_fda=cfg.aug_fda, fda_gain=cfg.aug_fda_gain)
             extra = [e.to(device, non_blocking=True) for e in extra]
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
                 logits = fwd(x, *extra)

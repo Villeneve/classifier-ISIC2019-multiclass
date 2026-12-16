@@ -8,6 +8,9 @@ import torch
 from tmp import filter as flt
 
 
+DEFAULT = ("vinheta", "pelos")  # --tmp sozinho (pelos_freq é alternativa ao pelos)
+
+
 def check(names):
     unknown = set(names) - set(flt.FILTERS)
     if unknown:
@@ -92,3 +95,31 @@ def color_aug(x, max_strength, power=6):
     strength = torch.empty(b, 1, device=x.device).uniform_(0, max_strength)
     gain = torch.where(ok, 1 + strength * (gain - 1), torch.ones_like(gain))
     return (x * gain.view(b, 3, 1, 1)).clamp(0, 1)
+
+
+# ----------------------------------------------------------------------------- augmentation FDA (GPU)
+def fda_aug(x, beta, max_gain=1.25, p=0.5):
+    """FDA limitada em metade do batch: o alvo é outra imagem do mesmo batch, mistura lam ~ U(0,1).
+
+    x: float [B,3,H,W] em [0,1]. Troca a amplitude das baixas frequências (quadrado de meio-lado
+    floor(beta*min(H,W))), limitada a [1/max_gain, max_gain] vezes a original (max_gain=0: FDA original).
+    Mesma conta de tmp.freq.fda.
+    """
+    b, _, h, w = x.shape
+    if b < 2:
+        return x
+    dev = x.device
+    tgt = x[(torch.arange(b, device=dev) + torch.randint(1, b, (b,), device=dev)) % b]
+    lam = torch.rand(b, 1, 1, 1, device=dev)
+    fs, ft = torch.fft.fft2(x), torch.fft.fft2(tgt)
+    amp, pha = fs.abs(), fs.angle()
+    mixed = (1 - lam) * amp + lam * ft.abs()
+    if max_gain and max_gain > 0:
+        mixed = amp * (mixed / amp.clamp_min(1e-8)).clamp(1 / max_gain, max_gain)
+    k = int(beta * min(h, w))
+    fy = torch.fft.fftfreq(h, device=dev).mul(h).round().abs()
+    fx = torch.fft.fftfreq(w, device=dev).mul(w).round().abs()
+    mask = ((fy[:, None] <= k) & (fx[None, :] <= k))
+    out = torch.fft.ifft2(torch.where(mask, mixed, amp) * torch.exp(1j * pha)).real.clamp(0, 1)
+    use = (torch.rand(b, 1, 1, 1, device=dev) < p)
+    return torch.where(use, out, x)

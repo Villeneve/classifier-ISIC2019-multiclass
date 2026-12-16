@@ -5,12 +5,15 @@
 
 Cada linha é uma imagem. As colunas reproduzem o pipeline do cache (filtros geométricos na imagem original,
 redimensionamento para 450 px com recorte central, filtros de pixel depois), cada filtro aplicado **sozinho**,
-como nas rodadas de um filtro por vez, e no fim o pipeline completo (os filtros de `filter.FILTERS`):
+como nas rodadas de um filtro por vez, e no fim o pipeline padrão (vinheta + pelos):
 
     original | caixa da lesão | máscara de pelos | vinheta | lesao | pelos | cor suave | pipeline
+    | máscara de pelos (freq) | pelos (freq) | fda
 
 `lesao` e `cor suave` estão fora do pipeline (a cor suave é usada como augmentation no treino) e aparecem só
-para inspeção.
+para inspeção. `pelos (freq)` é a alternativa ao `pelos` (banco log-Gabor na FFT; use um dos dois). `fda` mostra
+a augmentation FDA limitada (etapa 3) com beta = 0,01 e a mistura máxima do treino, com o estilo de outra
+imagem sorteada da amostra.
 
 Saídas em --out:
     mosaico_<CLASSE>_<n>.png   as folhas, por classe
@@ -29,10 +32,13 @@ import cv2 as cv
 import numpy as np
 
 from tmp import filter as f
+from tmp import freq
 
 CLASSES = ["MEL", "NV", "BCC", "AK", "BKL", "DF", "VASC", "SCC"]
 COLUMNS = ["original", "caixa lesao", "mascara pelos", "vinheta", "lesao (fora)", "pelos", "cor suave (aug)",
-           "pipeline"]
+           "pipeline", "mascara pelos freq", "pelos freq", "fda (aug)"]
+PIPELINE = ["vinheta", "pelos"]  # pipeline padrão mostrado na coluna "pipeline"
+FDA_BETA, FDA_LAM = 0.01, 1.0  # como no treino (--aug-fda 0.01, ganho limitado a 1,25), mistura máxima
 COLOR_STRENGTH = 0.5  # cor suave: metade da correção do Shades of Gray
 SIZE = 450  # lado do cache
 TILE = 180  # lado de cada quadro no mosaico
@@ -91,8 +97,15 @@ def pipeline(img, names):
     return f.apply(square(f.apply(img, names, f.GEOMETRIC)), names, f.PIXEL)
 
 
-def process(raw):
-    """Retorna (quadros na ordem de COLUMNS, estatísticas)."""
+def overlay(img, mask):
+    out = img.copy()
+    out[mask] = (255, 0, 0)
+    return out
+
+
+def process(raw, style=None):
+    """Retorna (quadros na ordem de COLUMNS, estatísticas). style: imagem 450x450 de onde a FDA tira o estilo
+    (sem ela, a coluna fda repete a original)."""
     h, w = raw.shape[:2]
     base = square(raw)
     stats = {"largura": w, "altura": h}
@@ -109,9 +122,10 @@ def process(raw):
 
     # Máscara de pelos (calculada na imagem já em 450 px, como no pipeline), em vermelho.
     mask = f.hair_mask(base) > 0
-    hair = base.copy()
-    hair[mask] = (255, 0, 0)
+    hair = overlay(base, mask)
     stats["pelos_frac"] = round(float(mask.mean()), 4)
+    mask_freq = f.hair_mask_freq(base) > 0
+    stats["pelos_freq_frac"] = round(float(mask_freq.mean()), 4)
 
     vin = f.crop_vignette(raw)
     stats["vinheta_agiu"] = int(vin is not raw)
@@ -125,8 +139,10 @@ def process(raw):
     ganho = cor.reshape(-1, 3).mean(0) / np.maximum(base.reshape(-1, 3).mean(0), 1e-6)
     stats["cor_ganho_r"], stats["cor_ganho_g"], stats["cor_ganho_b"] = (round(float(g), 3) for g in ganho)
 
-    tiles = [base, square(boxed), hair, square(vin), square(les), f.remove_hair(base), cor,
-             pipeline(raw, list(f.FILTERS))]
+    fda = freq.fda(base, style, FDA_BETA, FDA_LAM) if style is not None else base
+
+    tiles = [base, square(boxed), hair, square(vin), square(les), f.inpaint(base, mask), cor,
+             pipeline(raw, PIPELINE), overlay(base, mask_freq), f.inpaint(base, mask_freq), fda]
     return tiles, stats
 
 
@@ -157,16 +173,17 @@ def label_for(iid, cls, st):
     return [iid, f"classe {cls}",
             f"vinheta {'sim' if st['vinheta_agiu'] else 'nao'}",
             f"lesao {'sim' if st['lesao_encontrada'] else 'NAO achou'}",
-            f"pelos {st['pelos_frac'] * 100:.1f}%",
+            f"pelos {st['pelos_frac'] * 100:.1f}% / freq {st['pelos_freq_frac'] * 100:.1f}%",
             f"{st['largura']}x{st['altura']}"]
 
 
 # ----------------------------------------------------------------------------- resumo
 def summary(rows):
     lines = [(f"{'classe':6s} {'n':>4s} {'vinheta':>8s} {'achou':>6s} {'recorte':>8s} {'pelos':>6s} "
-              f"{'pelos>3%':>8s} {'ganho R':>8s} {'ganho B':>8s}"),
+              f"{'pelos>3%':>8s} {'freq':>6s} {'ganho R':>8s} {'ganho B':>8s}"),
              "         (vinheta: % das imagens em que agiu; achou: % com lesão segmentada; recorte: lado mediano",
-             "          do recorte da lesão / lado menor; pelos: % mediano de pixels marcados como pelo)"]
+             "          do recorte da lesão / lado menor; pelos: % mediano de pixels marcados como pelo;",
+             "          freq: o mesmo com a máscara do domínio da frequência)"]
     by_class = {}
     for r in rows:
         by_class.setdefault(r["classe"], []).append(r)
@@ -178,6 +195,7 @@ def summary(rows):
             f"{c:6s} {len(rs):4d} {100 * np.mean([r['vinheta_agiu'] for r in rs]):7.0f}% "
             f"{100 * np.mean([r['lesao_encontrada'] for r in rs]):5.0f}% {med('lesao_lado_frac'):8.2f} "
             f"{100 * med('pelos_frac'):5.1f}% {100 * np.mean([r['pelos_frac'] > 0.03 for r in rs]):7.0f}% "
+            f"{100 * med('pelos_freq_frac'):5.1f}% "
             f"{med('cor_ganho_r'):8.2f} {med('cor_ganho_b'):8.2f}")
     return "\n".join(lines)
 
@@ -199,11 +217,15 @@ def main(argv=None):
     if not chosen:
         raise SystemExit("nenhuma imagem encontrada")
     all_stats = []
+    pool = [path for items in chosen.values() for _, _, path in items]
+    rng = random.Random(a.seed + 1)
     for cls, items in chosen.items():
         rows = []
         for iid, _, path in items:
             try:
-                tiles, st = process(read_rgb(path))
+                others = [p for p in pool if p != path]
+                style = square(read_rgb(rng.choice(others))) if others else None
+                tiles, st = process(read_rgb(path), style)
             except Exception as e:  # noqa: BLE001  uma imagem ruim não derruba o mosaico
                 print(f"aviso: {iid} ignorada ({e})")
                 continue
