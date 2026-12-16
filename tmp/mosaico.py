@@ -5,9 +5,12 @@
 
 Cada linha é uma imagem. As colunas reproduzem o pipeline do cache (filtros geométricos na imagem original,
 redimensionamento para 450 px com recorte central, filtros de pixel depois), cada filtro aplicado **sozinho**,
-como nas rodadas de um filtro por vez, e no fim todos juntos:
+como nas rodadas de um filtro por vez, e no fim o pipeline completo (os filtros de `filter.FILTERS`):
 
-    original | caixa da lesão | máscara de pelos | vinheta | lesao | pelos | cor | todos
+    original | caixa da lesão | máscara de pelos | vinheta | lesao | pelos | cor suave | pipeline
+
+`lesao` e `cor suave` estão fora do pipeline (a cor suave é usada como augmentation no treino) e aparecem só
+para inspeção.
 
 Saídas em --out:
     mosaico_<CLASSE>_<n>.png   as folhas, por classe
@@ -28,7 +31,9 @@ import numpy as np
 from tmp import filter as f
 
 CLASSES = ["MEL", "NV", "BCC", "AK", "BKL", "DF", "VASC", "SCC"]
-COLUMNS = ["original", "caixa lesao", "mascara pelos", "vinheta", "lesao", "pelos", "cor", "todos"]
+COLUMNS = ["original", "caixa lesao", "mascara pelos", "vinheta", "lesao (fora)", "pelos", "cor suave (aug)",
+           "pipeline"]
+COLOR_STRENGTH = 0.5  # cor suave: metade da correção do Shades of Gray
 SIZE = 450  # lado do cache
 TILE = 180  # lado de cada quadro no mosaico
 HEADER = 26
@@ -116,7 +121,7 @@ def process(raw):
     stats["lesao_agiu"] = int(les is not raw)
     stats["lesao_lado_frac"] = round(les.shape[0] / min(h, w), 4)
 
-    cor = f.shades_of_gray(base)
+    cor = f.shades_of_gray(base, strength=COLOR_STRENGTH)
     ganho = cor.reshape(-1, 3).mean(0) / np.maximum(base.reshape(-1, 3).mean(0), 1e-6)
     stats["cor_ganho_r"], stats["cor_ganho_g"], stats["cor_ganho_b"] = (round(float(g), 3) for g in ganho)
 
@@ -158,15 +163,17 @@ def label_for(iid, cls, st):
 
 # ----------------------------------------------------------------------------- resumo
 def summary(rows):
-    lines = [f"{'classe':6s} {'n':>4s} {'vinheta':>8s} {'achou':>6s} {'recorte':>8s} {'pelos':>6s} "
-             f"{'pelos>3%':>8s} {'ganho R':>8s} {'ganho B':>8s}",
+    lines = [(f"{'classe':6s} {'n':>4s} {'vinheta':>8s} {'achou':>6s} {'recorte':>8s} {'pelos':>6s} "
+              f"{'pelos>3%':>8s} {'ganho R':>8s} {'ganho B':>8s}"),
              "         (vinheta: % das imagens em que agiu; achou: % com lesão segmentada; recorte: lado mediano",
              "          do recorte da lesão / lado menor; pelos: % mediano de pixels marcados como pelo)"]
     by_class = {}
     for r in rows:
         by_class.setdefault(r["classe"], []).append(r)
     for c, rs in by_class.items():
-        med = lambda k: float(np.median([r[k] for r in rs]))  # noqa: E731
+        def med(k, rs=rs):
+            return float(np.median([r[k] for r in rs]))
+
         lines.append(
             f"{c:6s} {len(rs):4d} {100 * np.mean([r['vinheta_agiu'] for r in rs]):7.0f}% "
             f"{100 * np.mean([r['lesao_encontrada'] for r in rs]):5.0f}% {med('lesao_lado_frac'):8.2f} "

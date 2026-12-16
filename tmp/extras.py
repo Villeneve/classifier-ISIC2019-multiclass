@@ -1,4 +1,7 @@
 """Cola entre o main.py e os módulos de tmp/: filtros no cache de imagens e gravação de preds.npz."""
+import multiprocessing as mp
+
+import cv2 as cv
 import numpy as np
 import torch
 
@@ -37,3 +40,55 @@ def save_preds(path, classes, ids_val, yv, pv, ids_test, yt, pt):
     """Probabilidades por imagem (validação e teste), lidas por tmp.evaluate."""
     np.savez(path, classes=np.array(classes), activation="sigmoid",
              ids_val=np.array(ids_val), y_val=yv, p_val=pv, ids_test=np.array(ids_test), y_test=yt, p_test=pt)
+
+
+# ----------------------------------------------------------------------------- cache em paralelo
+def _init():
+    cv.setNumThreads(1)  # um processo por núcleo; sem threads do OpenCV competindo
+
+
+def _geo(job):
+    return flt.apply(job[0], job[1], flt.GEOMETRIC)
+
+
+def _pix(job):
+    return flt.apply(job[0], job[1], flt.PIXEL)
+
+
+def build_parallel(mm, paths, size, device, names, workers, read, square, bar, chunk=32):
+    """Preenche `mm` [N,3,S,S]: decodifica e redimensiona na GPU; os filtros rodam em `workers` processos.
+
+    `read(path, device)` -> uint8 [3,H,W]; `square(img, size)` -> uint8 [3,S,S] (CPU).
+    """
+    geo = any(n in flt.GEOMETRIC for n in names)
+    pix = any(n in flt.PIXEL for n in names)
+    ctx = mp.get_context("fork") if "fork" in mp.get_all_start_methods() else mp.get_context()
+    with ctx.Pool(workers, initializer=_init) as pool:
+        for start in range(0, len(paths), chunk):
+            part = paths[start:start + chunk]
+            imgs = [read(p, device).permute(1, 2, 0).contiguous().cpu().numpy() for p in part]
+            if geo:
+                imgs = pool.map(_geo, [(a, names) for a in imgs])
+            sq = [square(torch.from_numpy(np.ascontiguousarray(a)).permute(2, 0, 1).contiguous().to(device), size)
+                  .permute(1, 2, 0).contiguous().numpy() for a in imgs]
+            if pix:
+                sq = pool.map(_pix, [(a, names) for a in sq])
+            for k, a in enumerate(sq):
+                mm[start + k] = np.ascontiguousarray(a).transpose(2, 0, 1)
+            bar.update(len(part))
+    bar.close()
+
+
+# ----------------------------------------------------------------------------- augmentation de cor (GPU)
+def color_aug(x, max_strength, power=6):
+    """Shades of Gray com força aleatória U(0, max_strength) por imagem. x: float [B,3,H,W] em [0,1].
+
+    Mesma conta de filter.shades_of_gray(img, strength): ganho = 1 + força * (norma / (sqrt(3) * iluminante) - 1).
+    """
+    b = x.shape[0]
+    illum = x.pow(power).mean(dim=(2, 3)).pow(1 / power)  # [B,3]
+    ok = illum.min(dim=1, keepdim=True).values > 0
+    gain = illum.norm(dim=1, keepdim=True) / (3 ** 0.5 * illum.clamp_min(1e-8))
+    strength = torch.empty(b, 1, device=x.device).uniform_(0, max_strength)
+    gain = torch.where(ok, 1 + strength * (gain - 1), torch.ones_like(gain))
+    return (x * gain.view(b, 3, 1, 1)).clamp(0, 1)

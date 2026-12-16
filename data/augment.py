@@ -25,10 +25,13 @@ def preprocess_eval(x, size):
 
 
 @torch.no_grad()
-def augment_train(x, size):
+def augment_train(x, size, aug_cor=0.0):
     """Augmentation por amostra: rotação livre, flip, zoom/translação, brilho/contraste/saturação."""
     B, dev = x.shape[0], x.device
     x = _resize(x.float() / 255.0, int(size * 1.15))  # reduz antes de amostrar (evita aliasing)
+    if aug_cor > 0:
+        from tmp.extras import color_aug
+        x = color_aug(x, aug_cor)
 
     u = lambda lo, hi: torch.empty(B, device=dev).uniform_(lo, hi)
     ang = u(-math.pi, math.pi)

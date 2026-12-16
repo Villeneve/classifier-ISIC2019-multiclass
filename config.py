@@ -90,6 +90,8 @@ class Config:
     val_frac: float = 0.15              # fração do treino separada para validação
     clear: bool = False                 # apaga o conteúdo de out_dir antes de treinar
     embedd: bool = False                # concatena a idade (/100) às features antes da camada de saída
+    aug_cor: float = 0.0                # força máxima da augmentation de cor (tmp/); 0 = desligada
+    prep_workers: int = 0               # processos para os filtros do cache (0 = núcleos - 2)
     tmp: list = None                    # None = desligado; lista (possivelmente vazia) de filtros de tmp/
 
     @property
@@ -109,7 +111,7 @@ class Config:
         if self.tmp is None:
             return name
         from tmp.extras import tag
-        return f"{name}_tmp{tag(self.tmp)}"
+        return f"{name}_tmp{tag(self.tmp)}" + (f"_aug{self.aug_cor:g}" if self.aug_cor > 0 else "")
 
     def batch_for(self, name):
         return self.batch_size or BATCH_SIZE.get(name, DEFAULT_BATCH)

@@ -64,9 +64,14 @@ def parse_args():
                     help="concatena a idade/100 (via MLP 1-16-32) às features antes da camada de saída")
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--tmp", nargs="*", default=None, metavar="FILTRO",
-                    help="extras opcionais (vinheta lesao pelos cor); sem argumentos usa todos; none = nenhum")
+                    help="extras opcionais (vinheta pelos); sem argumentos usa todos; none = nenhum")
+    ap.add_argument("--aug-cor", type=float, default=0.0, metavar="F",
+                    help="augmentation de cor no treino, força aleatória até F (ex.: 0.5); liga o modo --tmp")
+    ap.add_argument("--prep-workers", type=int, default=0, help="processos para os filtros do cache (0 = núcleos - 2)")
     ap.add_argument("--seed", type=int, default=Config.seed)
     a = ap.parse_args()
+    if a.aug_cor > 0 and a.tmp is None:
+        a.tmp = ["none"]
     if a.tmp is not None:
         if not a.tmp:  # --tmp sozinho: todos os filtros
             from tmp.filter import FILTERS
@@ -78,7 +83,7 @@ def parse_args():
                   epochs=a.epochs, lr=a.lr, patience=a.patience, monitor=a.monitor, freeze_epochs=a.freeze_epochs,
                   num_workers=a.num_workers, cache_ram=a.cache_ram, cache_dir=a.cache_dir, rebuild_cache=a.rebuild_cache, drop=sorted({"UNK", *a.drop}), subset=a.subset,
                   batch_size=a.batch_size, img_size=a.img_size, compile=a.compile, seed=a.seed, clear=a.clear,
-                  embedd=a.embedd, tmp=a.tmp)
+                  embedd=a.embedd, tmp=a.tmp, aug_cor=a.aug_cor, prep_workers=a.prep_workers)
 
 
 def run_info(cfg, counts, pos_weight):
