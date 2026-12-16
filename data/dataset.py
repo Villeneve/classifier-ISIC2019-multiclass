@@ -271,5 +271,5 @@ def make_loaders(cfg, batch_size):
     if age_info:
         loaders["train"].dataset.age_info = age_info  # registrado no metrics.json
     n, n_pos = counts["train"]
-    pos_weight = [(n - p) / max(p, 1) for p in n_pos]  # um peso por classe: negativos / positivos
-    return loaders, pos_weight, counts
+    class_weight = [n / (len(n_pos) * max(p, 1)) for p in n_pos]  # inverso da frequência (média ~1 por imagem)
+    return loaders, class_weight, counts

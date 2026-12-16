@@ -41,7 +41,7 @@ def pixel(img, names):
 
 def save_preds(path, classes, ids_val, yv, pv, ids_test, yt, pt):
     """Probabilidades por imagem (validação e teste), lidas por tmp.evaluate."""
-    np.savez(path, classes=np.array(classes), activation="sigmoid",
+    np.savez(path, classes=np.array(classes), activation="softmax",
              ids_val=np.array(ids_val), y_val=yv, p_val=pv, ids_test=np.array(ids_test), y_test=yt, p_test=pt)
 
 

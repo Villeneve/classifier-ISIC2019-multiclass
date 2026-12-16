@@ -87,6 +87,8 @@ class Config:
     img_size: int = 0                   # >0: sobrescreve INPUT_SIZE
     compile: bool = False               # torch.compile
     seed: int = 42
+    mixup: float = 0.2                  # alpha da Beta do MixUp; 0 = desligado
+    label_smoothing: float = 0.1        # só na perda de treino; 0 = desligado
     val_frac: float = 0.15              # fração do treino separada para validação
     clear: bool = False                 # apaga o conteúdo de out_dir antes de treinar
     embedd: bool = False                # concatena a idade (/100) às features antes da camada de saída
@@ -110,6 +112,8 @@ class Config:
     def run_name(self, name):
         """Nome da pasta de resultados: com --embedd não substitui o resultado do modelo só de imagem."""
         name = f"{name}_embedd" if self.embedd else name
+        name += f"_mixup{self.mixup:g}" if self.mixup > 0 else ""
+        name += f"_ls{self.label_smoothing:g}" if self.label_smoothing > 0 else ""
         if self.tmp is None:
             return name
         from tmp.extras import tag

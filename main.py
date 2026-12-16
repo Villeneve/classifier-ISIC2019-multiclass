@@ -72,8 +72,14 @@ def parse_args():
     ap.add_argument("--aug-fda-gain", type=float, default=1.25, metavar="G",
                     help="ganho máximo por frequência da FDA (0 = FDA original, sem limite)")
     ap.add_argument("--prep-workers", type=int, default=0, help="processos para os filtros do cache (0 = núcleos - 2)")
+    ap.add_argument("--mixup", type=float, default=Config.mixup, metavar="ALPHA",
+                    help="MixUp no treino com lam ~ Beta(ALPHA, ALPHA) (padrão: 0.2; 0 desliga)")
+    ap.add_argument("--label-smoothing", type=float, default=Config.label_smoothing, metavar="E",
+                    help="label smoothing na perda de treino, 0 <= E < 1 (padrão: 0.1; 0 desliga)")
     ap.add_argument("--seed", type=int, default=Config.seed)
     a = ap.parse_args()
+    if a.mixup < 0 or not 0 <= a.label_smoothing < 1:
+        ap.error("--mixup deve ser >= 0 e --label-smoothing deve estar em [0, 1)")
     if (a.aug_cor > 0 or a.aug_fda > 0) and a.tmp is None:
         a.tmp = ["none"]
     if a.tmp is not None:
@@ -86,11 +92,11 @@ def parse_args():
                   models=list(AVAILABLE_MODELS) if a.all else a.models, pretrained=not a.no_pretrained,
                   epochs=a.epochs, lr=a.lr, patience=a.patience, monitor=a.monitor, freeze_epochs=a.freeze_epochs,
                   num_workers=a.num_workers, cache_ram=a.cache_ram, cache_dir=a.cache_dir, rebuild_cache=a.rebuild_cache, drop=sorted({"UNK", *a.drop}), subset=a.subset,
-                  batch_size=a.batch_size, img_size=a.img_size, compile=a.compile, seed=a.seed, clear=a.clear,
+                  batch_size=a.batch_size, img_size=a.img_size, compile=a.compile, seed=a.seed, mixup=a.mixup, label_smoothing=a.label_smoothing, clear=a.clear,
                   embedd=a.embedd, tmp=a.tmp, aug_cor=a.aug_cor, aug_fda=a.aug_fda, aug_fda_gain=a.aug_fda_gain, prep_workers=a.prep_workers)
 
 
-def run_info(cfg, counts, pos_weight):
+def run_info(cfg, counts, class_weight):
     """Configuração do treino que não depende da arquitetura (exibida na Visão geral do visualizador)."""
     classes = kept_classes(cfg.drop)
     cuda = cfg.device.type == "cuda"
@@ -98,12 +104,13 @@ def run_info(cfg, counts, pos_weight):
         "classes": classes,
         "classes_dropped": list(cfg.drop),
         "splits": {k: {"total": n, "per_class": dict(zip(classes, pos))} for k, (n, pos) in counts.items()},
-        "pos_weight": dict(zip(classes, (round(w, 4) for w in pos_weight))),
+        "class_weight": dict(zip(classes, (round(w, 4) for w in class_weight))),
         "val_frac": cfg.val_frac, "subset": cfg.subset, "cache_size": cfg.cache_size, "seed": cfg.seed,
         "epochs": cfg.epochs, "patience": cfg.patience, "freeze_epochs": cfg.freeze_epochs,
         "lr": cfg.lr, "weight_decay": cfg.weight_decay, "pretrained": cfg.pretrained,
         "batch_size_flag": cfg.batch_size, "img_size_flag": cfg.img_size,  # 0 = padrão de cada modelo
-        "optimizer": "AdamW", "scheduler": "CosineAnnealingLR", "loss": "BCEWithLogitsLoss (per-class pos_weight)",
+        "optimizer": "AdamW", "scheduler": "CosineAnnealingLR", "loss": "CrossEntropyLoss (per-class weight)",
+        "mixup": cfg.mixup, "label_smoothing": cfg.label_smoothing,
         "monitor": MONITORS[cfg.monitor][0] + " (validation)" + ("" if cfg.monitor == "auc" else "; tie-break: macro AUC"),
         "monitor_key": cfg.monitor,
         "precision": "bf16" if cuda else "fp32", "compile": cfg.compile,
@@ -120,10 +127,10 @@ def run_model(name, cfg):
     classes = kept_classes(cfg.drop)
     set_seed(cfg.seed)
 
-    loaders, pos_weight, counts = make_loaders(cfg, cfg.batch_for(name))
+    loaders, class_weight, counts = make_loaders(cfg, cfg.batch_for(name))
     cfg.rebuild_cache = False  # o cache é refeito só uma vez por execução, não a cada modelo
     print(f"\n=== {label} | size {size} | batch {cfg.batch_for(name)} | classes {' '.join(classes)}")
-    print("pos_weight:", {c: round(w, 2) for c, w in zip(classes, pos_weight)})
+    print("class_weight:", {c: round(w, 2) for c, w in zip(classes, class_weight)})
     print("splits (n, positivos por classe):", counts)
 
     model = build_model(name, len(classes), cfg.pretrained, cfg.embedd).to(device)
@@ -139,7 +146,7 @@ def run_model(name, cfg):
     model = model.to(memory_format=torch.channels_last)
     fwd = torch.compile(model) if cfg.compile else model
 
-    hist = fit(model, fwd, loaders, cfg, size, pos_weight, classes, out)
+    hist = fit(model, fwd, loaders, cfg, size, class_weight, classes, out)
     plot_history(hist, os.path.join(out, "history.png"))
 
     # Um limiar por classe, escolhido na validação (Youden) e aplicado no teste.
@@ -153,7 +160,7 @@ def run_model(name, cfg):
         save_preds(os.path.join(out, "preds.npz"), classes, ids["val"], yv, pv, ids["test"], yt, pt)
     res = {"test_youden": multilabel_metrics(yt, pt, thrs, classes),
            "test_0.5": multilabel_metrics(yt, pt, 0.5, classes),
-           "params": info.total_params, "run": run_info(cfg, counts, pos_weight)}
+           "params": info.total_params, "run": run_info(cfg, counts, class_weight)}
     if cfg.embedd:
         res["run"].update(embedd=True, **loaders["train"].dataset.age_info)
     with open(os.path.join(out, "metrics.json"), "w") as f:

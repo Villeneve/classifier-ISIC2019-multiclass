@@ -3,12 +3,11 @@
 Projeto em PyTorch para comparar arquiteturas (CNNs e ViT) na classificação **multilabel** do ISIC-2019: um único
 modelo prevê, de uma vez, a presença de cada uma das 8 classes (`MEL NV BCC AK BKL DF VASC SCC`).
 
-- **Saída:** 8 logits, um por classe, cada um passando por uma sigmoide independente (probabilidade da classe
-  estar presente). Não há softmax, então as probabilidades não precisam somar 1 e uma imagem pode ter mais de uma
-  classe ativa.
-- **Rótulo:** vetor multi-hot lido direto das colunas do `GroundTruth.csv`. O ISIC-2019 original traz uma classe por
-  imagem, então na prática quase todos os vetores têm um único 1; o código aceita mais de um.
-- **Perda:** `BCEWithLogitsLoss` com `pos_weight` por classe (negativos / positivos de cada classe no treino).
+- **Saída:** 8 logits, um por classe, passando por um softmax: as probabilidades somam 1 e cada imagem tem uma
+  única classe.
+- **Rótulo:** vetor multi-hot lido direto das colunas do `GroundTruth.csv`. O ISIC-2019 traz uma classe por
+  imagem, e a perda usa a posição do 1 como classe alvo.
+- **Perda:** `CrossEntropyLoss` com peso por classe (inverso da frequência: N / (C × positivos da classe no treino)).
 - **Limiar:** um por classe (índice de Youden na validação), aplicado no teste.
 - **Métrica monitorada (melhor época e early stopping):** escolhida por `--monitor` (padrão: bAcc multiclasse da
   validação; ver [Escolha da melhor época](#escolha-da-melhor-época---monitor)).
@@ -168,7 +167,7 @@ confirmação e não tem volta: os checkpoints `best.pt` e subpastas como `outpu
 ```
 main.py              orquestra: summary, treino, teste e comparação por modelo
 config.py            hiperparâmetros, modelos, tamanhos de entrada e batch por modelo
-data/dataset.py      CSVs, cache uint8 dos JPEGs, rótulo multi-hot, split por lesão, DataLoaders, pos_weight por classe
+data/dataset.py      CSVs, cache uint8 dos JPEGs, rótulo multi-hot, split por lesão, DataLoaders, peso por classe
 data/augment.py      pré-processamento e augmentation em batch na GPU
 models/factory.py    modelos torchvision com cabeça de C logits (um por classe)
 engine/train.py      loop de treino/validação, early stopping, checkpoint
@@ -288,11 +287,14 @@ Ordem de aplicação:
 - **Validação e teste** (`preprocess_eval`) não têm augmentation: divisão por 255 → redimensionamento direto para o
   tamanho do modelo (bilinear com antialias) → normalização ImageNet.
 - Antes de tudo, o cache já deixou as imagens quadradas em 450 px (ver [Dataset](#dataset)); isso não é augmentation.
-- Não são usados: mudança de matiz (hue), blur, ruído, random erasing, MixUp, CutMix nem test-time augmentation.
+- Não são usados: mudança de matiz (hue), blur, ruído, random erasing, CutMix nem test-time augmentation.
+- **Ligados por padrão:** MixUp (`--mixup 0.2`: mistura pares de imagens do batch, lam ~ Beta(0,2; 0,2)) e label
+  smoothing (`--label-smoothing 0.1`: suaviza o alvo da perda de treino). `0` desliga. Entram no nome da pasta de
+  resultados. Com eles a perda de treino fica mais alta; a de validação continua comparável.
 
 ## Decisões de projeto
-- **Saída de C logits** (C = classes usadas, 8 por padrão) com `BCEWithLogitsLoss(pos_weight)`, onde `pos_weight[c]`
-  = negativos / positivos da classe `c` no treino, para o desbalanceamento. Classes raras (DF, VASC) recebem pesos
+- **Saída de C logits** (C = classes usadas, 8 por padrão) com `CrossEntropyLoss(weight)`, onde `weight[c]`
+  = N / (C × positivos da classe `c` no treino), para o desbalanceamento. Classes raras (DF, VASC) recebem pesos
   altos; se o treino ficar instável, é o primeiro ponto a ajustar.
 - **Augmentation na GPU**: a CPU do alvo é fraca; o DataLoader só entrega tensores uint8 e
   rotação, flip, zoom, brilho, contraste e saturação são aplicados por amostra no batch em `cuda`

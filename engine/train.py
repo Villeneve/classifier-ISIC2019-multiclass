@@ -1,4 +1,4 @@
-"""Loop de treino/validação multilabel com bf16, early stopping e checkpoint do melhor modelo."""
+"""Loop de treino/validação (uma classe por imagem, CrossEntropyLoss) com bf16, early stopping e checkpoint do melhor modelo."""
 import json
 import os
 
@@ -34,15 +34,18 @@ def predict(fwd, loader, device, size, criterion=None, desc="eval"):
         if criterion is not None:
             total += criterion(logits, y).item() * len(y)
             n += len(y)
-        probs.append(torch.sigmoid(logits).cpu())
+        probs.append(torch.softmax(logits, dim=1).cpu())
         labels.append(y.cpu())
     return (torch.cat(probs).numpy(), torch.cat(labels).numpy(), total / max(n, 1))
 
 
-def fit(model, fwd, loaders, cfg, size, pos_weight, classes, out_dir):
+def fit(model, fwd, loaders, cfg, size, class_weight, classes, out_dir):
     """Treina `model` (fwd = model ou versão compilada). Salva best.pt e history.json."""
     device = cfg.device
-    criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(pos_weight, dtype=torch.float32, device=device))
+    ce = nn.CrossEntropyLoss(weight=torch.tensor(class_weight, dtype=torch.float32, device=device))
+    criterion = lambda logits, y: ce(logits, y.argmax(1))  # y é one-hot: uma classe por imagem
+    train_ce = nn.CrossEntropyLoss(weight=ce.weight, label_smoothing=cfg.label_smoothing)
+    beta = torch.distributions.Beta(cfg.mixup, cfg.mixup) if cfg.mixup > 0 else None
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.epochs)
 
@@ -62,9 +65,20 @@ def fit(model, fwd, loaders, cfg, size, pos_weight, classes, out_dir):
             x, y = _prep(x, y, device, size, train=True, aug_cor=cfg.aug_cor,
                        aug_fda=cfg.aug_fda, fda_gain=cfg.aug_fda_gain)
             extra = [e.to(device, non_blocking=True) for e in extra]
+            target = y.argmax(1)
+            lam, other = 1.0, target
+            if beta is not None:  # MixUp: mistura cada imagem com outra do batch
+                lam = beta.sample().item()
+                perm = torch.randperm(len(x), device=device)
+                x = lam * x + (1 - lam) * x[perm]
+                extra = [lam * e + (1 - lam) * e[perm] for e in extra]
+                other = target[perm]
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
                 logits = fwd(x, *extra)
-            loss = criterion(logits.float(), y)
+            logits = logits.float()
+            loss = train_ce(logits, target)
+            if beta is not None:
+                loss = lam * loss + (1 - lam) * train_ce(logits, other)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
