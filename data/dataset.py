@@ -98,18 +98,14 @@ def _select_labels(Y, drop):
 
 
 # ----------------------------------------------------------------------------- cache
-def _read_image(path, device):
-    """JPEG -> uint8 [3,H,W] (nvjpeg na GPU, com queda para a CPU)."""
+def _decode_square(path, size, device):
+    """JPEG -> uint8 [3,size,size]: lado menor = size (antialias) + recorte central."""
     with open(path, "rb") as f:
         data = torch.frombuffer(bytearray(f.read()), dtype=torch.uint8)
     try:
-        return decode_jpeg(data, device=device, mode=ImageReadMode.RGB)
+        img = decode_jpeg(data, device=device, mode=ImageReadMode.RGB)
     except Exception:  # noqa: BLE001  (sem nvjpeg, CMYK etc.): decodifica na CPU
-        return decode_image(data, mode=ImageReadMode.RGB).to(device)
-
-
-def _to_square(img, size):
-    """uint8 [3,H,W] -> uint8 [3,size,size] na CPU: lado menor = size (antialias) + recorte central."""
+        img = decode_image(data, mode=ImageReadMode.RGB).to(device)
     h, w = img.shape[-2:]
     s = size / min(h, w)
     nh, nw = max(size, round(h * s)), max(size, round(w * s))
@@ -118,35 +114,16 @@ def _to_square(img, size):
     return x[0, :, top:top + size, left:left + size].round().clamp(0, 255).to(torch.uint8).cpu()
 
 
-def _decode_square(path, size, device, prep=()):
-    """JPEG -> uint8 [3,size,size]: lado menor = size (antialias) + recorte central."""
-    img = _read_image(path, device)
-    if prep:
-        from tmp.extras import geometric
-        img = geometric(img, prep)
-    out = _to_square(img, size)
-    if prep:
-        from tmp.extras import pixel
-        out = pixel(out, prep)
-    return out
-
-
-def _build_cache(img_dir, ids, size, device, cache_path, prep=(), workers=1):
+def _build_cache(img_dir, ids, size, device, cache_path):
     missing = [i for i in ids if not os.path.exists(os.path.join(img_dir, i + ".jpg"))]
     if missing:
         raise FileNotFoundError(f"{len(missing)} imagens ausentes em {img_dir} (ex.: {missing[0]}.jpg)")
     os.makedirs(os.path.dirname(cache_path), exist_ok=True)
     tmp = cache_path + ".tmp"
     mm = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.uint8, shape=(len(ids), 3, size, size))
-    desc = f"cache {os.path.basename(cache_path)}"
-    paths = [os.path.join(img_dir, i + ".jpg") for i in ids]
     with torch.no_grad():
-        if prep and workers > 1:  # filtros (CPU) em vários processos; decodificação e resize na GPU
-            from tmp.extras import build_parallel
-            build_parallel(mm, paths, size, device, prep, workers, _read_image, _to_square, tqdm(total=len(ids), desc=desc))
-        else:
-            for k, path in enumerate(tqdm(paths, desc=desc)):
-                mm[k] = _decode_square(path, size, device, prep).numpy()
+        for k, i in enumerate(tqdm(ids, desc=f"cache {os.path.basename(cache_path)}")):
+            mm[k] = _decode_square(os.path.join(img_dir, i + ".jpg"), size, device).numpy()
     mm.flush()
     del mm
     os.replace(tmp, cache_path)
@@ -164,12 +141,6 @@ def load_split(cfg, split):
         sel = sorted(random.Random(cfg.seed).sample(range(len(ids)), cfg.subset))
         ids, Y, groups = [ids[i] for i in sel], Y[sel], [groups[i] for i in sel]
         tag = f"_sub{cfg.subset}"
-    prep = tuple(cfg.tmp or ())
-    if prep:
-        from tmp.extras import check, tag as prep_tag
-        from tmp.filter import VERSION
-        check(prep)
-        tag += f"{prep_tag(prep)}_v{VERSION}"  # versão do filtro no nome: cache de código antigo não é reaproveitado
     cache = os.path.join(cfg.cache_dir, f"{split}_{cfg.cache_size}{tag}.npy")
     ids_file = cache.replace(".npy", ".json")
 
@@ -178,7 +149,7 @@ def load_split(cfg, split):
     if not valid:
         if os.path.exists(ids_file):
             os.remove(ids_file)
-        _build_cache(os.path.join(root, img_name), ids, cfg.cache_size, cfg.device, cache, prep, cfg.prep_workers or max(1, (os.cpu_count() or 2) - 2))
+        _build_cache(os.path.join(root, img_name), ids, cfg.cache_size, cfg.device, cache)
         with open(ids_file, "w") as f:
             json.dump(ids, f)  # gravado por último: marca o cache como completo
 

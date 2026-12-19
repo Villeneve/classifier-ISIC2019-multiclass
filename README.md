@@ -7,7 +7,8 @@ modelo prevê, de uma vez, a presença de cada uma das 8 classes (`MEL NV BCC AK
   única classe.
 - **Rótulo:** vetor multi-hot lido direto das colunas do `GroundTruth.csv`. O ISIC-2019 traz uma classe por
   imagem, e a perda usa a posição do 1 como classe alvo.
-- **Perda:** `CrossEntropyLoss` com peso por classe (inverso da frequência: N / (C × positivos da classe no treino)).
+- **Perda:** `CrossEntropyLoss` (categorical cross-entropy) com peso por classe (inverso da frequência: N / (C × positivos
+  da classe no treino)).
 - **Limiar:** um por classe (índice de Youden na validação), aplicado no teste.
 - **Métrica monitorada (melhor época e early stopping):** escolhida por `--monitor` (padrão: bAcc multiclasse da
   validação; ver [Escolha da melhor época](#escolha-da-melhor-época---monitor)).
@@ -287,10 +288,7 @@ Ordem de aplicação:
 - **Validação e teste** (`preprocess_eval`) não têm augmentation: divisão por 255 → redimensionamento direto para o
   tamanho do modelo (bilinear com antialias) → normalização ImageNet.
 - Antes de tudo, o cache já deixou as imagens quadradas em 450 px (ver [Dataset](#dataset)); isso não é augmentation.
-- Não são usados: mudança de matiz (hue), blur, ruído, random erasing, CutMix nem test-time augmentation.
-- **Ligados por padrão:** MixUp (`--mixup 0.2`: mistura pares de imagens do batch, lam ~ Beta(0,2; 0,2)) e label
-  smoothing (`--label-smoothing 0.1`: suaviza o alvo da perda de treino). `0` desliga. Entram no nome da pasta de
-  resultados. Com eles a perda de treino fica mais alta; a de validação continua comparável.
+- Não são usados: mudança de matiz (hue), blur, ruído, random erasing, MixUp, CutMix nem test-time augmentation.
 
 ## Decisões de projeto
 - **Saída de C logits** (C = classes usadas, 8 por padrão) com `CrossEntropyLoss(weight)`, onde `weight[c]`

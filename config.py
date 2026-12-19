@@ -87,16 +87,9 @@ class Config:
     img_size: int = 0                   # >0: sobrescreve INPUT_SIZE
     compile: bool = False               # torch.compile
     seed: int = 42
-    mixup: float = 0.2                  # alpha da Beta do MixUp; 0 = desligado
-    label_smoothing: float = 0.1        # só na perda de treino; 0 = desligado
     val_frac: float = 0.15              # fração do treino separada para validação
     clear: bool = False                 # apaga o conteúdo de out_dir antes de treinar
     embedd: bool = False                # concatena a idade (/100) às features antes da camada de saída
-    aug_fda: float = 0.0                # beta da FDA (tmp/); 0 = desligada
-    aug_fda_gain: float = 1.25         # ganho máximo por frequência da FDA; 0 = FDA original
-    aug_cor: float = 0.0                # força máxima da augmentation de cor (tmp/); 0 = desligada
-    prep_workers: int = 0               # processos para os filtros do cache (0 = núcleos - 2)
-    tmp: list = None                    # None = desligado; lista (possivelmente vazia) de filtros de tmp/
 
     @property
     def device(self):
@@ -111,15 +104,7 @@ class Config:
 
     def run_name(self, name):
         """Nome da pasta de resultados: com --embedd não substitui o resultado do modelo só de imagem."""
-        name = f"{name}_embedd" if self.embedd else name
-        name += f"_mixup{self.mixup:g}" if self.mixup > 0 else ""
-        name += f"_ls{self.label_smoothing:g}" if self.label_smoothing > 0 else ""
-        if self.tmp is None:
-            return name
-        from tmp.extras import tag
-        return f"{name}_tmp{tag(self.tmp)}" + (f"_aug{self.aug_cor:g}" if self.aug_cor > 0 else "") \
-            + (f"_fda{self.aug_fda:g}" + (f"g{self.aug_fda_gain:g}" if self.aug_fda_gain != 1.25 else "")
-               if self.aug_fda > 0 else "")
+        return f"{name}_embedd" if self.embedd else name
 
     def batch_for(self, name):
         return self.batch_size or BATCH_SIZE.get(name, DEFAULT_BATCH)

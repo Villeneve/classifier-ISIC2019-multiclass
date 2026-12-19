@@ -63,37 +63,14 @@ def parse_args():
     ap.add_argument("--embedd", action="store_true",
                     help="concatena a idade/100 (via MLP 1-16-32) às features antes da camada de saída")
     ap.add_argument("--compile", action="store_true")
-    ap.add_argument("--tmp", nargs="*", default=None, metavar="FILTRO",
-                    help="extras opcionais (vinheta pelos pelos_freq); sem argumentos usa vinheta+pelos; none = nenhum")
-    ap.add_argument("--aug-cor", type=float, default=0.0, metavar="F",
-                    help="augmentation de cor no treino, força aleatória até F (ex.: 0.5); liga o modo --tmp")
-    ap.add_argument("--aug-fda", type=float, default=0.0, metavar="BETA",
-                    help="augmentation FDA no treino com quadrado de baixas frequências BETA (ex.: 0.01); liga o modo --tmp")
-    ap.add_argument("--aug-fda-gain", type=float, default=1.25, metavar="G",
-                    help="ganho máximo por frequência da FDA (0 = FDA original, sem limite)")
-    ap.add_argument("--prep-workers", type=int, default=0, help="processos para os filtros do cache (0 = núcleos - 2)")
-    ap.add_argument("--mixup", type=float, default=Config.mixup, metavar="ALPHA",
-                    help="MixUp no treino com lam ~ Beta(ALPHA, ALPHA) (padrão: 0.2; 0 desliga)")
-    ap.add_argument("--label-smoothing", type=float, default=Config.label_smoothing, metavar="E",
-                    help="label smoothing na perda de treino, 0 <= E < 1 (padrão: 0.1; 0 desliga)")
     ap.add_argument("--seed", type=int, default=Config.seed)
     a = ap.parse_args()
-    if a.mixup < 0 or not 0 <= a.label_smoothing < 1:
-        ap.error("--mixup deve ser >= 0 e --label-smoothing deve estar em [0, 1)")
-    if (a.aug_cor > 0 or a.aug_fda > 0) and a.tmp is None:
-        a.tmp = ["none"]
-    if a.tmp is not None:
-        if not a.tmp:  # --tmp sozinho: todos os filtros
-            from tmp.extras import DEFAULT
-            a.tmp = list(DEFAULT)
-        elif a.tmp == ["none"]:
-            a.tmp = []
     return Config(data_root=a.data_root, gpu=a.gpu, out_dir=a.out_dir,
                   models=list(AVAILABLE_MODELS) if a.all else a.models, pretrained=not a.no_pretrained,
                   epochs=a.epochs, lr=a.lr, patience=a.patience, monitor=a.monitor, freeze_epochs=a.freeze_epochs,
                   num_workers=a.num_workers, cache_ram=a.cache_ram, cache_dir=a.cache_dir, rebuild_cache=a.rebuild_cache, drop=sorted({"UNK", *a.drop}), subset=a.subset,
-                  batch_size=a.batch_size, img_size=a.img_size, compile=a.compile, seed=a.seed, mixup=a.mixup, label_smoothing=a.label_smoothing, clear=a.clear,
-                  embedd=a.embedd, tmp=a.tmp, aug_cor=a.aug_cor, aug_fda=a.aug_fda, aug_fda_gain=a.aug_fda_gain, prep_workers=a.prep_workers)
+                  batch_size=a.batch_size, img_size=a.img_size, compile=a.compile, seed=a.seed, clear=a.clear,
+                  embedd=a.embedd)
 
 
 def run_info(cfg, counts, class_weight):
@@ -110,7 +87,6 @@ def run_info(cfg, counts, class_weight):
         "lr": cfg.lr, "weight_decay": cfg.weight_decay, "pretrained": cfg.pretrained,
         "batch_size_flag": cfg.batch_size, "img_size_flag": cfg.img_size,  # 0 = padrão de cada modelo
         "optimizer": "AdamW", "scheduler": "CosineAnnealingLR", "loss": "CrossEntropyLoss (per-class weight)",
-        "mixup": cfg.mixup, "label_smoothing": cfg.label_smoothing,
         "monitor": MONITORS[cfg.monitor][0] + " (validation)" + ("" if cfg.monitor == "auc" else "; tie-break: macro AUC"),
         "monitor_key": cfg.monitor,
         "precision": "bf16" if cuda else "fp32", "compile": cfg.compile,
@@ -153,11 +129,6 @@ def run_model(name, cfg):
     pv, yv, _ = predict(fwd, loaders["val"], device, size, desc="val")
     thrs = class_thresholds(yv, pv)
     pt, yt, _ = predict(fwd, loaders["test"], device, size, desc="test")
-    if cfg.tmp is not None:
-        from tmp.extras import save_preds
-        with open(os.path.join(cfg.out_dir, "split.json")) as f:
-            ids = json.load(f)
-        save_preds(os.path.join(out, "preds.npz"), classes, ids["val"], yv, pv, ids["test"], yt, pt)
     res = {"test_youden": multilabel_metrics(yt, pt, thrs, classes),
            "test_0.5": multilabel_metrics(yt, pt, 0.5, classes),
            "params": info.total_params, "run": run_info(cfg, counts, class_weight)}

@@ -13,10 +13,10 @@ from engine.metrics import multilabel_metrics
 from models.factory import freeze_backbone_norm, set_backbone_trainable
 
 
-def _prep(x, y, device, size, train, aug_cor=0.0, aug_fda=0.0, fda_gain=1.25):
+def _prep(x, y, device, size, train):
     x = x.to(device, non_blocking=True)
     y = y.to(device, non_blocking=True)
-    x = augment_train(x, size, aug_cor, aug_fda, fda_gain) if train else preprocess_eval(x, size)
+    x = augment_train(x, size) if train else preprocess_eval(x, size)
     return x.contiguous(memory_format=torch.channels_last), y
 
 
@@ -44,8 +44,6 @@ def fit(model, fwd, loaders, cfg, size, class_weight, classes, out_dir):
     device = cfg.device
     ce = nn.CrossEntropyLoss(weight=torch.tensor(class_weight, dtype=torch.float32, device=device))
     criterion = lambda logits, y: ce(logits, y.argmax(1))  # y é one-hot: uma classe por imagem
-    train_ce = nn.CrossEntropyLoss(weight=ce.weight, label_smoothing=cfg.label_smoothing)
-    beta = torch.distributions.Beta(cfg.mixup, cfg.mixup) if cfg.mixup > 0 else None
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.epochs)
 
@@ -62,23 +60,11 @@ def fit(model, fwd, loaders, cfg, size, class_weight, classes, out_dir):
         run, n = 0.0, 0
         bar = tqdm(loaders["train"], desc=f"ep {ep + 1}/{cfg.epochs}", leave=False)
         for x, y, *extra in bar:
-            x, y = _prep(x, y, device, size, train=True, aug_cor=cfg.aug_cor,
-                       aug_fda=cfg.aug_fda, fda_gain=cfg.aug_fda_gain)
+            x, y = _prep(x, y, device, size, train=True)
             extra = [e.to(device, non_blocking=True) for e in extra]
-            target = y.argmax(1)
-            lam, other = 1.0, target
-            if beta is not None:  # MixUp: mistura cada imagem com outra do batch
-                lam = beta.sample().item()
-                perm = torch.randperm(len(x), device=device)
-                x = lam * x + (1 - lam) * x[perm]
-                extra = [lam * e + (1 - lam) * e[perm] for e in extra]
-                other = target[perm]
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
                 logits = fwd(x, *extra)
-            logits = logits.float()
-            loss = train_ce(logits, target)
-            if beta is not None:
-                loss = lam * loss + (1 - lam) * train_ce(logits, other)
+            loss = criterion(logits.float(), y)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
