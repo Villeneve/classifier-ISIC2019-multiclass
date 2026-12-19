@@ -1,4 +1,4 @@
-# 🔬 Classificador ISIC-2019
+# 🔬 Classificador ISIC-2019 multiclasse
 
 > Qual lesão de pele é essa? Treine, compare e visualize **28 arquiteturas** (CNNs e transformers) em imagens de
 > dermatoscopia do ISIC-2019, com um único comando.
