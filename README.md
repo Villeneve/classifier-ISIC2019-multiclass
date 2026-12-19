@@ -33,7 +33,7 @@ Cada imagem é classificada em uma das 8 classes:
   imagem, e a perda usa a posição do 1 como classe alvo.
 - **Perda:** `CrossEntropyLoss` (categorical cross-entropy) com peso por classe (inverso da frequência: N / (C × positivos
   da classe no treino)).
-- **Limiar:** um por classe (índice de Youden na validação), aplicado no teste.
+- **Previsão:** a classe de maior probabilidade (argmax), sem limiares.
 - **Métrica monitorada (melhor época e early stopping):** escolhida por `--monitor` (padrão: bAcc multiclasse da
   validação; ver [Escolha da melhor época](#-escolha-da-melhor-época---monitor)).
 
@@ -118,14 +118,14 @@ Define qual métrica **da validação** escolhe o checkpoint (`best.pt`) e conta
 |-------|---------|
 | `bacc_mc` (padrão) | acurácia balanceada multiclasse (média da revocação por classe, previsão por argmax) |
 | `auc` | AUC macro |
-| `map` | mAP (média da precisão média por classe) |
+| `f1` | F1 macro |
 
 ```bash
 python main.py --monitor bacc_mc     # padrão
 python main.py --monitor auc         # comportamento das versões anteriores (AUC macro)
 ```
 
-- Com `bacc_mc` ou `map`, a **AUC macro desempata**: uma época só vira a melhor se a métrica for maior ou, em
+- Com `bacc_mc` ou `f1`, a **AUC macro desempata**: uma época só vira a melhor se a métrica for maior ou, em
   empate, se a AUC for maior. Isso importa porque a bAcc multiclasse é discreta e empata com facilidade.
 - A paciência (`--patience`) conta as épocas sem melhora **da métrica escolhida**.
 - A validação não toca o teste: trocar o monitor não vaza informação do teste para a escolha.
@@ -134,8 +134,8 @@ python main.py --monitor auc         # comportamento das versões anteriores (AU
 - O monitor usado fica em `run.monitor` do `metrics.json` e em `monitor`/`best_epoch` do `history.json`; o
   visualizador mostra a melhor época e o valor da métrica correspondente. Modelos com monitores diferentes aparecem
   destacados em *Estatísticas do treinamento*, e os resultados deles não são diretamente comparáveis.
-- A cada época o terminal mostra AUC macro, bAcc macro, bAcc multiclasse e mAP da validação, e as quatro são salvas
-  em `history.json` (`val_auc`, `val_bacc`, `val_bacc_mc`, `val_map`).
+- A cada época o terminal mostra bAcc multiclasse, AUC macro e F1 macro da validação, e as três são salvas
+  em `history.json` (`val_bacc_mc`, `val_auc`, `val_f1`).
 
 ### 🎂 Idade como entrada extra (`--embedd`)
 Com `--embedd`, o modelo recebe a imagem e a idade do paciente (`age_approx` dos `Metadata.csv` de treino **e de
@@ -196,8 +196,8 @@ data/dataset.py      CSVs, cache uint8 dos JPEGs, rótulo multi-hot, split por l
 data/augment.py      pré-processamento e augmentation em batch na GPU
 models/factory.py    modelos torchvision com cabeça de C logits (um por classe)
 engine/train.py      loop de treino/validação, early stopping, checkpoint
-engine/metrics.py    AUC, AP, ROC, sensibilidade, especificidade, F1... por classe e médias macro (numpy)
-utils/plots.py       curvas, ROC por classe, matrizes de confusão por classe, comparação
+engine/metrics.py    bAcc multiclasse, AUC, F1, recall e precisão por classe (numpy)
+utils/plots.py       curvas, ROC por classe, matriz de confusão, comparação
 utils/results.py     junta os resultados de execuções anteriores em summary.json
 utils/seed.py        reprodutibilidade
 viewer/index.html    visualizador web dos resultados (ver seção abaixo)
@@ -259,7 +259,7 @@ chave `run` de cada `metrics.json` (inclui, por split, quantas imagens há de ca
 aparece destacado com os modelos que o usaram. Resultados gerados antes dessa chave existir precisam ser treinados
 de novo para aparecer no bloco.
 
-O botão **Salvar snapshot** gera um único `.html` com os dados e imagens carregados e a visão atual (aba, limiar,
+O botão **Salvar snapshot** gera um único `.html` com os dados e imagens carregados e a visão atual (aba,
 métricas ligadas etc.). O arquivo abre em qualquer navegador, sem servidor nem a pasta `outputs/`.
 
 Duas formas de abrir:
@@ -282,7 +282,7 @@ Gera o mesmo `.html` autossuficiente sem abrir o navegador, útil no servidor de
 ```
 
 Precisa apenas de `python3`. Como não há uma página aberta para copiar, o snapshot abre na visão padrão (Visão
-geral, limiar de Youden, todas as métricas ligadas).
+geral, todas as métricas ligadas).
 
 ## 🎨 Data augmentation
 Implementada em `data/augment.py` (`augment_train`), roda na GPU, só no **treino**. Cada imagem do batch recebe
@@ -325,8 +325,7 @@ Ordem de aplicação:
 - **Treino**: AdamW + CosineAnnealing, early stopping e melhor checkpoint pela métrica de `--monitor` (validação).
 - **`--freeze-epochs`**: nessas épocas só a cabeça treina e os BatchNorm do extrator ficam em modo `eval` (as
   estatísticas dos pesos pré-treinados não mudam). O early stopping não leva o congelamento em conta.
-- **Limiar**: um por classe, escolhido na validação (índice de Youden) e aplicado no teste; métricas em 0,5 também
-  são salvas. Classe sem positivos (ou sem negativos) na validação usa 0,5.
+- **Decisão por argmax**: cada imagem recebe uma única classe.
 
 ### 🤔 Por que `torch.autocast(..., enabled=device.type == "cuda")`?
 O `autocast` executa as operações em precisão reduzida (aqui bfloat16) para ganhar velocidade e
@@ -341,49 +340,30 @@ sem `if/else` espalhados:
 Como o `device` vem do `Config` (`cuda` se disponível, senão `cpu`), `enabled` faz a precisão mista
 acontecer só onde compensa. Note que as losses e probabilidades são calculadas em float32 para estabilidade, e
 bf16 não precisa de `GradScaler`. A **camada de saída** (`Fp32Linear`) roda em float32 mesmo dentro do autocast:
-em bf16 os logits teriam só ~3 dígitos de precisão e gerariam muitos empates nas probabilidades (AUC, ROC e
-limiar de Youden).
+em bf16 os logits teriam só ~3 dígitos de precisão e gerariam muitos empates nas probabilidades (AUC e ROC).
 
 ## 📏 Métricas
-Cada classe é avaliada como um problema binário próprio (presente × ausente), com limiar próprio. O `metrics.json`
-guarda, em `test_youden` e `test_0.5`:
+A previsão é a classe de maior probabilidade. O `metrics.json` guarda, em `test`:
 
-- **Médias macro** (média simples entre as classes, nas mesmas chaves de antes): `auc`, `balanced_accuracy`,
-  `sensitivity`, `specificity`, `precision`, `f1`, `accuracy` e `threshold`.
-- **`multiclass_bacc`**: acurácia balanceada **multiclasse** (a do desafio ISIC): média, entre as classes, da fração
-  de imagens da classe em que ela foi a de maior probabilidade (diagonal normalizada de `confusion_argmax`). Não usa
-  limiares e tem chute 1/C, então é o número comparável com a literatura do ISIC-2019.
-- **`balanced_accuracy`**: bAcc **um-contra-o-resto**: `(sensibilidade + especificidade) / 2` por classe, depois a
-  média. A especificidade é alta quase sempre (7 de 8 classes são negativas em cada coluna), então ela fica acima da
-  multiclasse e tem chute 0,5. Não compare com trabalhos que reportam a multiclasse.
-- **`map`**: média da precisão média (AP) por classe.
-- **`exact_match`**: fração de imagens com *todos* os rótulos previstos corretamente.
-- **`hamming_loss`**: fração de pares (imagem, classe) previstos errado.
-- **`per_class`**: para cada classe, as métricas acima, o `ap`, o `support` (positivos no teste), o limiar usado e a
-  matriz de confusão `[[VN, FP], [FN, VP]]`.
+1. **`multiclass_bacc`** (principal): média do recall das classes, a métrica oficial do ISIC 2019.
+2. **`auc`**: AUC macro, cada classe contra o resto.
+3. **`f1`**: F1 macro.
+4. **`per_class`**: `recall`, `precision`, `f1`, `auc` e `support` de cada classe.
+5. **`confusion_argmax`**: matriz de confusão [C, C] (linha = real, coluna = prevista).
+6. **`mel_sensitivity`**: recall de melanoma.
+7. **`malignant_auc`**: maligno (`MEL`, `BCC`, `SCC`) contra benigno, somando as probabilidades. Imagens de `AK` ficam de fora.
+8. **`accuracy`**: acurácia global. `NV` domina, então leia junto da bAcc.
+9. **`ci95`**: intervalo de 95% da bAcc multiclasse e da AUC macro, por bootstrap (1000 reamostragens do teste).
 
-Classes sem positivos (ou sem negativos) no conjunto avaliado ficam de fora das médias macro (valor `null` no JSON).
-
-- **`confusion_thr`** e **`confusion_argmax`**: matrizes de confusão entre todas as classes (linha = classe real,
-  coluna = classe prevista). Em `confusion_thr` [C, C+1], a previsão usa o limiar de cada classe, então uma imagem
-  pode cair em várias colunas, e a última coluna conta as imagens sem nenhuma previsão. Em `confusion_argmax`
-  [C, C], cada imagem conta só na classe de maior probabilidade.
-
-**Por que a precisão e o exact match saem baixos com o limiar de Youden:** o Youden maximiza
-`sensibilidade − (1 − especificidade)` e ignora a prevalência. Em classes raras ele escolhe um limiar baixo, que
-acerta quase todos os positivos à custa de muitos falsos positivos, e a precisão cai. Como cada classe tem limiar
-próprio, uma mesma imagem costuma passar do limiar de várias classes, o que reduz o `exact_match`. A acurácia macro
-também fica alta porque a maioria dos pares (imagem, classe) é negativa; prefira a bAcc multiclasse, o AUC e o AP.
-O `confusion_argmax` mostra o desempenho como num problema multiclasse.
+Resultados antigos (com `test_youden`) são convertidos a partir da matriz do argmax; neles `malignant_auc` e `ci95` não existem.
 
 ## 📁 Saídas (`outputs/`)
 ```
 split.json  summary.json  comparison.png
-<modelo>/best.pt  history.json  history.png  metrics.json  roc.png  confusion.png  confusion_full.png  summary.txt
+<modelo>/best.pt  history.json  history.png  metrics.json  roc.png  confusion.png  summary.txt
 <modelo>_embedd/   os mesmos arquivos, para execuções com --embedd
 ```
-`roc.png` traz uma curva ROC por classe, `confusion.png`, uma matriz 2×2 por classe e `confusion_full.png`, a matriz
-completa classe real × classe prevista (limiar por classe e argmax, com contagens e porcentagens).
+`roc.png` traz uma curva ROC por classe e `confusion.png`, a matriz classe real × classe prevista (contagens e porcentagens).
 O `metrics.json` traz as métricas de teste, o número de parâmetros e a configuração do treino (`run`).
 
 > Resultados de versões anteriores do projeto (classificação binária benigno × maligno) não são compatíveis: use

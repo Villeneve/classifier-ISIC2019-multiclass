@@ -23,10 +23,10 @@ from torchinfo import summary
 
 from config import AVAILABLE_MODELS, DEFAULT_MODELS, DEFAULT_MONITOR, MONITORS, Config
 from data.dataset import CLASSES, check_drop, kept_classes, make_loaders
-from engine.metrics import class_thresholds, multilabel_metrics, roc_auc, roc_curve
+from engine.metrics import bootstrap_ci, evaluate, roc_auc, roc_curve
 from engine.train import fit, predict
 from models.factory import build_model
-from utils.plots import plot_comparison, plot_confusion, plot_full_confusion, plot_history, plot_roc
+from utils.plots import plot_comparison, plot_confusion, plot_history, plot_roc
 from utils.results import clear_results, merge_summary
 from utils.seed import set_seed
 
@@ -71,6 +71,11 @@ def parse_args():
                   num_workers=a.num_workers, cache_ram=a.cache_ram, cache_dir=a.cache_dir, rebuild_cache=a.rebuild_cache, drop=sorted({"UNK", *a.drop}), subset=a.subset,
                   batch_size=a.batch_size, img_size=a.img_size, compile=a.compile, seed=a.seed, clear=a.clear,
                   embedd=a.embedd)
+
+
+# métrica do teste -> cabeçalho da tabela no terminal
+COLUMNS = {"multiclass_bacc": "bAccMC", "auc": "AUC", "f1": "F1", "accuracy": "Acc", "mel_sensitivity": "SensMEL",
+           "malignant_auc": "AUCmalig"}
 
 
 def run_info(cfg, counts, class_weight):
@@ -125,13 +130,10 @@ def run_model(name, cfg):
     hist = fit(model, fwd, loaders, cfg, size, class_weight, classes, out)
     plot_history(hist, os.path.join(out, "history.png"))
 
-    # Um limiar por classe, escolhido na validação (Youden) e aplicado no teste.
-    pv, yv, _ = predict(fwd, loaders["val"], device, size, desc="val")
-    thrs = class_thresholds(yv, pv)
     pt, yt, _ = predict(fwd, loaders["test"], device, size, desc="test")
-    res = {"test_youden": multilabel_metrics(yt, pt, thrs, classes),
-           "test_0.5": multilabel_metrics(yt, pt, 0.5, classes),
-           "params": info.total_params, "run": run_info(cfg, counts, class_weight)}
+    res = {"test": evaluate(yt, pt, classes), "params": info.total_params,
+           "run": run_info(cfg, counts, class_weight)}
+    res["test"]["ci95"] = bootstrap_ci(yt, pt, classes)
     if cfg.embedd:
         res["run"].update(embedd=True, **loaders["train"].dataset.age_info)
     with open(os.path.join(out, "metrics.json"), "w") as f:
@@ -142,13 +144,12 @@ def run_model(name, cfg):
         fpr, tpr, _ = roc_curve(yt[:, c], pt[:, c])
         curves[cname] = (fpr, tpr, roc_auc(yt[:, c], pt[:, c]))
     plot_roc(curves, os.path.join(out, "roc.png"), f"Per-class ROC - {label}")
-    plot_confusion({c: m["confusion"] for c, m in res["test_youden"]["per_class"].items()},
-                   os.path.join(out, "confusion.png"), f"{label} (per-class Youden threshold)")
-
-    ty = res["test_youden"]
-    plot_full_confusion(ty["confusion_thr"], ty["confusion_argmax"], classes,
-                        [m["support"] for m in ty["per_class"].values()],
-                        os.path.join(out, "confusion_full.png"), f"{label} - full confusion matrix (test)")
+    test = res["test"]
+    plot_confusion(test["confusion_argmax"], classes, [m["support"] for m in test["per_class"].values()],
+                   os.path.join(out, "confusion.png"), f"{label} - confusion matrix (test)")
+    stale = os.path.join(out, "confusion_full.png")  # de execuções antigas deste modelo
+    if os.path.exists(stale):
+        os.remove(stale)
 
     del model, fwd, loaders
     gc.collect()
@@ -181,16 +182,14 @@ def main():
     for name in cfg.models:
         done[cfg.run_name(name)] = run_model(name, cfg)
         # Resumo e gráfico incluem também as execuções anteriores que estão na pasta.
-        table = {n: {k: v or 0.0 for k, v in r["test_youden"].items() if not isinstance(v, dict)}
-                 for n, r in merge_summary(cfg.out_dir, done).items()}  # None (classe sem dados) -> 0
+        table = {n: {k: r["test"].get(k) or 0.0 for k in COLUMNS}  # None (sem dados) -> 0
+                 for n, r in merge_summary(cfg.out_dir, done).items() if "test" in r}
         plot_comparison(table, os.path.join(cfg.out_dir, "comparison.png"))
 
-    print("\n* = treinado nesta execução (médias entre classes, limiar de Youden por classe)")
-    print(f"{'modelo':30s} {'AUC':>6s} {'mAP':>6s} {'bAcc':>6s} {'bAccMC':>6s} {'Sens':>6s} {'Spec':>6s} {'F1':>6s}")
-    for n, m in sorted(table.items(), key=lambda kv: -kv[1]["auc"]):
-        print(f"{n + (' *' if n in done else ''):30s} {m['auc']:6.3f} {m.get('map', 0.0):6.3f} {m['balanced_accuracy']:6.3f} {m.get('multiclass_bacc', 0.0):6.3f} "
-              f"{m['sensitivity']:6.3f} {m['specificity']:6.3f} {m['f1']:6.3f}")
-
+    print("\n* = treinado nesta execução (teste; previsão = classe de maior probabilidade)")
+    print(f"{'modelo':30s} " + " ".join(f"{v:>8s}" for v in COLUMNS.values()))
+    for n, m in sorted(table.items(), key=lambda kv: -kv[1]["multiclass_bacc"]):
+        print(f"{n + (' *' if n in done else ''):30s} " + " ".join(f"{m[k]:8.3f}" for k in COLUMNS))
 
 if __name__ == "__main__":
     main()

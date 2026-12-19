@@ -1,4 +1,4 @@
-"""Métricas de classificação binária (por classe) e multilabel (média entre classes) em numpy."""
+"""Métricas do problema multiclasse (uma classe por imagem, previsão = argmax) em numpy."""
 import numpy as np
 
 
@@ -39,122 +39,88 @@ def roc_curve(y, p):
     return fpr, tpr, thr
 
 
-def youden_threshold(y, p):
-    fpr, tpr, thr = roc_curve(y, p)
-    return float(thr[np.argmax(tpr - fpr)])
-
-
-def compute_metrics(y, p, thr=0.5):
-    y = np.asarray(y).astype(int)
-    pred = (np.asarray(p) >= thr).astype(int)
-    tp = int(((pred == 1) & (y == 1)).sum())
-    tn = int(((pred == 0) & (y == 0)).sum())
-    fp = int(((pred == 1) & (y == 0)).sum())
-    fn = int(((pred == 0) & (y == 1)).sum())
-    sens = tp / max(tp + fn, 1)
-    spec = tn / max(tn + fp, 1)
-    prec = tp / max(tp + fp, 1)
-    f1 = 2 * prec * sens / max(prec + sens, 1e-12)
-    return {
-        "threshold": float(thr),
-        "accuracy": (tp + tn) / max(len(y), 1),
-        "balanced_accuracy": (sens + spec) / 2,
-        "sensitivity": sens,
-        "specificity": spec,
-        "precision": prec,
-        "f1": f1,
-        "auc": roc_auc(y, p),
-        "confusion": [[tn, fp], [fn, tp]],  # linhas = real (ausente, presente)
-    }
-
-
-def average_precision(y, p):
-    """Precisão média (AP): soma de (revocação_n - revocação_n-1) * precisão_n nos limiares distintos de `p`.
-
-    Probabilidades empatadas entram juntas no mesmo limiar (como no scikit-learn), sem depender da ordem.
-    """
-    y = np.asarray(y).astype(int)
-    if y.sum() == 0:
-        return float("nan")
-    p = np.asarray(p, dtype=np.float64)
-    order = np.argsort(-p, kind="mergesort")
-    ys, ps = y[order], p[order]
-    idx = np.r_[np.where(np.diff(ps))[0], len(ps) - 1]
-    tps = np.cumsum(ys)[idx]
-    prec = tps / (idx + 1)
-    rec = tps / y.sum()
-    return float(np.sum(np.diff(np.r_[0.0, rec]) * prec))
-
-
-def full_confusion(Y, P, thrs):
-    """Matrizes de confusão entre todas as classes (linhas = classe real, uma linha por rótulo verdadeiro).
-
-    - `thr` [C, C+1]: em [i, j], quantas imagens da classe i foram previstas com a classe j (probabilidade >=
-      limiar de j); a última coluna conta as imagens em que nenhuma classe passou do limiar. A diagonal são os
-      acertos (VP); como cada classe tem limiar próprio, uma linha pode somar mais que o total da classe.
-    - `argmax` [C, C]: em [i, j], quantas imagens da classe i tiveram a classe j como a de maior probabilidade
-      (cada imagem recebe uma só previsão, como num problema multiclasse).
-    """
-    Y = np.asarray(Y).astype(int)
-    P = np.asarray(P, dtype=np.float64)
-    C = Y.shape[1]
-    pred = P >= np.broadcast_to(np.asarray(thrs, dtype=np.float64), (C,))
-    top = P.argmax(axis=1)
-    thr_m = np.zeros((C, C + 1), dtype=int)
-    arg_m = np.zeros((C, C), dtype=int)
-    for i in range(C):
-        sel = Y[:, i] == 1
-        thr_m[i, :C] = pred[sel].sum(axis=0)
-        thr_m[i, C] = int((~pred[sel].any(axis=1)).sum())
-        arg_m[i] = np.bincount(top[sel], minlength=C)
-    return thr_m.tolist(), arg_m.tolist()
+MALIGNANT = ("MEL", "BCC", "SCC")   # AK (pré-maligna) fica fora da AUC maligno x benigno
 
 
 def _clean(v):
     """NaN/inf não existem em JSON: viram None."""
-    return float(v) if np.isfinite(v) else None
+    return float(v) if v is not None and np.isfinite(v) else None
 
 
-def class_thresholds(Y, P):
-    """Limiar de Youden por classe (coluna), escolhido na validação; 0,5 se a classe não tiver as duas faces."""
-    thrs = []
-    for c in range(Y.shape[1]):
-        y = Y[:, c]
-        thrs.append(youden_threshold(y, P[:, c]) if 0 < y.sum() < len(y) else 0.5)
-    return thrs
+def _mean(values):
+    v = [x for x in values if x is not None and np.isfinite(x)]
+    return float(np.mean(v)) if v else None
 
 
-def multilabel_metrics(Y, P, thrs, classes):
-    """Métricas multilabel. Y e P são [N,C] (rótulos 0/1 e probabilidades); `thrs` é um limiar por classe
-    (ou um número só). Retorna as médias entre classes (macro) nas mesmas chaves do caso binário, mais
-    `map`, `exact_match` e `hamming_loss`, e o detalhe de cada classe em `per_class`.
+def from_confusion(confusion, classes):
+    """Métricas que só dependem da matriz de confusão [C, C] (linha = real, coluna = prevista).
 
-    Classes sem positivos ou sem negativos no conjunto ficam de fora da média (os valores delas são None).
-    """
-    Y = np.asarray(Y).astype(int)
-    P = np.asarray(P, dtype=np.float64)
-    thrs = np.broadcast_to(np.asarray(thrs, dtype=np.float64), (Y.shape[1],))
-    per_class, rows = {}, []
-    for c, name in enumerate(classes):
-        m = compute_metrics(Y[:, c], P[:, c], thrs[c])
-        m["ap"] = average_precision(Y[:, c], P[:, c])
-        m["support"] = int(Y[:, c].sum())
-        valid = 0 < m["support"] < len(Y)
-        rows.append({k: (m[k] if valid else float("nan")) for k in
-                     ("auc", "balanced_accuracy", "sensitivity", "specificity", "precision", "f1", "accuracy", "ap")})
-        per_class[name] = {k: (_clean(v) if isinstance(v, float) else v) for k, v in m.items()}
-    macro = {k: _clean(np.nanmean([r[k] for r in rows])) if any(np.isfinite(r[k]) for r in rows) else None
-             for k in rows[0]}
-    pred = P >= thrs
-    finite = thrs[np.isfinite(thrs)]  # limiar inf = "não prever a classe": fica fora da média (e do JSON)
-    out = {"threshold": _clean(finite.mean()) if len(finite) else None, **{k: macro[k] for k in
-           ("accuracy", "balanced_accuracy", "sensitivity", "specificity", "precision", "f1", "auc")},
-           "map": macro["ap"], "exact_match": float((pred == (Y == 1)).all(axis=1).mean()),
-           "hamming_loss": float((pred != (Y == 1)).mean()), "per_class": per_class}
-    out["confusion_thr"], out["confusion_argmax"] = full_confusion(Y, P, thrs)
-    # Acurácia balanceada multiclasse (a do desafio ISIC): média da revocação por classe, com a previsão = argmax.
-    # Não depende dos limiares. Classes sem imagens reais ficam de fora da média.
-    arg = np.asarray(out["confusion_argmax"], dtype=float)
-    sup = arg.sum(axis=1)
-    out["multiclass_bacc"] = _clean((np.diag(arg)[sup > 0] / sup[sup > 0]).mean()) if (sup > 0).any() else None
+    As médias macro consideram só as classes com imagens reais."""
+    m = np.asarray(confusion, dtype=float)
+    support, predicted, hits = m.sum(axis=1), m.sum(axis=0), np.diag(m)
+    recall = hits / np.maximum(support, 1)
+    precision = hits / np.maximum(predicted, 1)
+    f1 = 2 * hits / np.maximum(support + predicted, 1)
+    per_class = {c: {"support": int(support[i]), "recall": _clean(recall[i]) if support[i] else None,
+                     "precision": _clean(precision[i]) if support[i] else None,
+                     "f1": _clean(f1[i]) if support[i] else None} for i, c in enumerate(classes)}
+    present = support > 0
+    return {"multiclass_bacc": _clean(recall[present].mean()) if present.any() else None,
+            "f1": _clean(f1[present].mean()) if present.any() else None,
+            "accuracy": _clean(hits.sum() / m.sum()) if m.sum() else None,
+            "mel_sensitivity": per_class["MEL"]["recall"] if "MEL" in per_class else None,
+            "per_class": per_class, "confusion_argmax": np.asarray(confusion, dtype=int).tolist()}
+
+
+def malignant_auc(Y, P, classes):
+    """AUC maligno (MEL, BCC, SCC) x benigno, com a soma das probabilidades. Imagens de AK ficam de fora."""
+    cols = [i for i, c in enumerate(classes) if c in MALIGNANT]
+    if not cols:
+        return None
+    keep = Y[:, classes.index("AK")] == 0 if "AK" in classes else np.ones(len(Y), dtype=bool)
+    return _clean(roc_auc(Y[keep][:, cols].sum(axis=1) > 0, P[keep][:, cols].sum(axis=1)))
+
+
+def evaluate(Y, P, classes):
+    """Y (one-hot) e P (softmax) são [N,C]. Retorna o dicionário de métricas de um conjunto."""
+    Y, P, classes = np.asarray(Y).astype(int), np.asarray(P, dtype=np.float64), list(classes)
+    C = len(classes)
+    confusion = np.bincount(Y.argmax(1) * C + P.argmax(1), minlength=C * C).reshape(C, C)
+    out = from_confusion(confusion, classes)
+    aucs = [_clean(roc_auc(Y[:, c], P[:, c])) for c in range(C)]
+    for name, auc in zip(classes, aucs):
+        out["per_class"][name]["auc"] = auc
+    out["auc"] = _mean(aucs)
+    out["malignant_auc"] = malignant_auc(Y, P, classes)
     return out
+
+
+def bootstrap_ci(Y, P, classes, n=1000, seed=0):
+    """Intervalos de 95% (reamostragem das imagens) da bAcc multiclasse e da AUC macro."""
+    Y, P = np.asarray(Y).astype(int), np.asarray(P, dtype=np.float64)
+    rng = np.random.default_rng(seed)
+    C = Y.shape[1]
+    true, pred = Y.argmax(1), P.argmax(1)
+    bacc, auc = [], []
+    for _ in range(n):
+        i = rng.integers(0, len(Y), len(Y))
+        m = np.bincount(true[i] * C + pred[i], minlength=C * C).reshape(C, C)
+        support = m.sum(1)
+        bacc.append((np.diag(m)[support > 0] / support[support > 0]).mean())
+        a = _mean([roc_auc(Y[i, c], P[i, c]) for c in range(C)])
+        if a is not None:
+            auc.append(a)
+    ci = lambda v: [float(x) for x in np.percentile(v, [2.5, 97.5])] if v else None
+    return {"multiclass_bacc": ci(bacc), "auc": ci(auc)}
+
+
+def upgrade(res):
+    """metrics.json antigo (test_youden com limiares por classe) -> formato atual, a partir do argmax."""
+    if "test" in res or "confusion_argmax" not in res.get("test_youden", {}):
+        return res
+    old = res["test_youden"]
+    test = from_confusion(old["confusion_argmax"], list(old["per_class"]))
+    for name, m in old["per_class"].items():
+        test["per_class"][name]["auc"] = m.get("auc")
+    test.update(auc=old.get("auc"), malignant_auc=None)
+    return {**{k: v for k, v in res.items() if k not in ("test_youden", "test_0.5")}, "test": test}

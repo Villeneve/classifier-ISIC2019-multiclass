@@ -47,11 +47,11 @@ INPUT_SIZE = {"efficientnet_b3": 300, "inception_v3": 299, "swin_v2_t": 256, "ef
 DEFAULT_SIZE = 224
 
 # Métricas aceitas por --monitor (escolhem a melhor época: checkpoint e early stopping), todas na validação.
-# nome -> (rótulo, chave do histórico, chave em multilabel_metrics)
+# nome -> (rótulo, chave do histórico, chave em engine.metrics.evaluate)
 MONITORS = {
     "auc": ("Macro AUC", "val_auc", "auc"),
     "bacc_mc": ("Multiclass bAcc", "val_bacc_mc", "multiclass_bacc"),
-    "map": ("mAP", "val_map", "map"),
+    "f1": ("Macro F1", "val_f1", "f1"),
 }
 DEFAULT_MONITOR = "bacc_mc"
 

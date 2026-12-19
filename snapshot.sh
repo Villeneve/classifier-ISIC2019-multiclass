@@ -68,14 +68,15 @@ if not models:
     sys.exit(f"erro: nenhum resultado (<modelo>/metrics.json ou history.json) em {outputs}")
 
 
-def auc(m):
+def bacc(m):
     try:
-        return float(json.loads(files[f"{m}/metrics.json"])["test_youden"]["auc"])
+        res = json.loads(files[f"{m}/metrics.json"])
+        return float(res.get("test", res.get("test_youden"))["multiclass_bacc"])
     except (KeyError, TypeError, ValueError):
         return -1.0
 
 
-models.sort(key=auc, reverse=True)
+models.sort(key=bacc, reverse=True)
 
 snapshot = {
     "label": os.path.basename(os.path.abspath(outputs)) + "/",
@@ -83,8 +84,8 @@ snapshot = {
     "models": models,
     "files": files,
     # estado inicial da página (o botão grava o estado que está na tela; aqui é o padrão)
-    "view": {"tab": "overview", "thr": "test_youden", "sort": {"key": "auc", "dir": -1},
-             "curve": "val_auc", "current": models[0], "sel": models, "hidden": [], "open": [],
+    "view": {"tab": "overview", "sort": {"key": "multiclass_bacc", "dir": -1},
+             "curve": "val_bacc_mc", "current": models[0], "sel": models, "hidden": [], "open": [],
              "scrollY": 0, "barScroll": 0},
 }
 # "<" escapado para nenhum dado conseguir fechar a tag <script>

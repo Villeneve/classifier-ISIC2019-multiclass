@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ISIC-2019 multilabel · Results</title>
+<title>ISIC-2019 · Results</title>
 <style>
 :root {
   --bg: #fafaf9; --surface: #ffffff; --text: #1c1917; --muted: #78716c; --line: #e7e5e4;
@@ -136,7 +136,7 @@ dialog img { max-width: 94vw; max-height: 90vh; border-radius: 10px; background:
 <div class="wrap">
   <header>
     <div>
-      <h1>ISIC-2019 multilabel · Results</h1>
+      <h1>ISIC-2019 · Results</h1>
       <div class="sub" id="status">No folder loaded</div>
     </div>
     <div class="actions-bar">
@@ -165,15 +165,13 @@ const num = (v, d = 3) => (v == null || Number.isNaN(v)) ? '—' : Number(v).toF
 const PALETTE = ['#2563eb', '#ea580c', '#16a34a', '#9333ea', '#db2777', '#0891b2', '#ca8a04', '#64748b', '#dc2626', '#0d9488', '#4f46e5', '#65a30d'];
 
 const COLS = [
-  ['auc', 'Macro AUC'], ['map', 'mAP'], ['exact_match', 'Exact match'], ['balanced_accuracy', 'bAcc one-vs-rest'], ['multiclass_bacc', 'Multiclass bAcc'], ['sensitivity', 'Sens.'],
-  ['specificity', 'Spec.'], ['precision', 'Precision'], ['f1', 'F1'], ['threshold', 'Threshold'],
+  ['multiclass_bacc', 'Multiclass bAcc'], ['auc', 'Macro AUC'], ['f1', 'Macro F1'], ['accuracy', 'Accuracy'],
+  ['mel_sensitivity', 'Melanoma sens.'], ['malignant_auc', 'Malignant AUC'],
 ];
-const THR = { test_youden: 'Youden threshold', 'test_0.5': 'Threshold 0.5' };
 const CURVES = {
-  val_auc: ['AUC (validation)', v => v.toFixed(3)],
-  val_bacc: ['bAcc one-vs-rest (validation)', v => v.toFixed(3)],
   val_bacc_mc: ['Multiclass bAcc (validation)', v => v.toFixed(3)],
-  val_map: ['mAP (validation)', v => v.toFixed(3)],
+  val_auc: ['AUC (validation)', v => v.toFixed(3)],
+  val_f1: ['Macro F1 (validation)', v => v.toFixed(3)],
   val_loss: ['Loss (validation)', v => v.toFixed(3)],
   train_loss: ['Loss (train)', v => v.toFixed(3)],
   lr: ['Learning rate', v => v.toExponential(1)],
@@ -182,9 +180,30 @@ const TABS = [['overview', 'Overview'], ['curves', 'Curves'], ['models', 'Models
 
 const S = {
   src: null, urls: {}, models: [], metrics: {}, hist: {}, color: {},
-  thr: 'test_youden', sort: { key: 'auc', dir: -1 },
-  curve: 'val_auc', sel: new Set(), current: null, tab: 'overview', hidden: new Set(),
+  sort: { key: 'multiclass_bacc', dir: -1 },
+  curve: 'val_bacc_mc', sel: new Set(), current: null, tab: 'overview', hidden: new Set(),
 };
+
+/* ---------- métricas de teste ---------- */
+// Resultados antigos (test_youden, com limiar por classe): recalcula tudo a partir da matriz do argmax.
+function testOf(m) {
+  const r = S.metrics[m];
+  if (!r || r.test) return r?.test;
+  const o = r.test_youden;
+  if (!o?.confusion_argmax) return o;
+  const cm = o.confusion_argmax, names = Object.keys(o.per_class), per_class = {};
+  const sum = a => a.reduce((x, y) => x + y, 0), mean = a => a.length ? sum(a) / a.length : null;
+  names.forEach((c, i) => {
+    const support = sum(cm[i]), predicted = sum(cm.map(row => row[i])), hit = cm[i][i];
+    per_class[c] = { support, auc: o.per_class[c].auc,
+      recall: support ? hit / support : null, precision: support ? hit / Math.max(predicted, 1) : null,
+      f1: support ? 2 * hit / (support + predicted) : null };
+  });
+  const present = Object.values(per_class).filter(p => p.support);
+  return { auc: o.auc, malignant_auc: null, confusion_argmax: cm, per_class,
+    multiclass_bacc: mean(present.map(p => p.recall)), f1: mean(present.map(p => p.f1)),
+    accuracy: sum(cm.map((row, i) => row[i])) / sum(cm.map(sum)), mel_sensitivity: per_class.MEL?.recall ?? null };
+}
 
 /* ---------- fontes de dados ---------- */
 // "files": pasta escolhida no navegador (sem servidor). "server": ../outputs/ servido via http.
@@ -246,8 +265,8 @@ async function load(src) {
     S.metrics[m] = await getJSON(`${m}/metrics.json`);
     S.hist[m] = await getJSON(`${m}/history.json`);
   }));
-  const auc = m => S.metrics[m]?.test_youden?.auc ?? -1;
-  S.models = names.filter(m => S.metrics[m] || S.hist[m]).sort((a, b) => auc(b) - auc(a));
+  const main = m => testOf(m)?.multiclass_bacc ?? -1;
+  S.models = names.filter(m => S.metrics[m] || S.hist[m]).sort((a, b) => main(b) - main(a));
   S.models.forEach((m, i) => S.color[m] = PALETTE[i % PALETTE.length]);
   S.sel = new Set(S.models);
   S.current = S.models[0] || null;
@@ -311,8 +330,8 @@ function lineChart(series, { height = 300, yFmt = v => v.toFixed(2), legend = tr
 }
 
 /* ---------- gráfico de barras agrupadas (SVG) ---------- */
-// Métricas exibidas; a ordem fixa a cor (--s1..--s5).
-const BAR_KEYS = ['auc', 'balanced_accuracy', 'multiclass_bacc', 'sensitivity', 'specificity', 'f1'];
+// Métricas exibidas; a ordem fixa a cor (--s1..--s6).
+const BAR_KEYS = COLS.map(c => c[0]);
 
 function barChart(rows, width, height = 340) {
   const wrap = document.createElement('div');
@@ -411,7 +430,7 @@ async function getImage(p) {
 // Estado visual no momento da captura.
 function captureView() {
   return {
-    tab: S.tab, thr: S.thr, sort: { ...S.sort }, curve: S.curve, current: S.current,
+    tab: S.tab, sort: { ...S.sort }, curve: S.curve, current: S.current,
     sel: [...S.sel], hidden: [...S.hidden],
     open: [...document.querySelectorAll('#main details[open]')].map(d => d.dataset.lazy),
     scrollY: window.scrollY, barScroll: $('#bar-host .scroll')?.scrollLeft || 0,
@@ -477,41 +496,36 @@ async function openSnapshot(data) {
 }
 
 /* ---------- views ---------- */
-const rowsData = () => S.models.map(m => ({ m, params: S.metrics[m]?.params, ...(S.metrics[m]?.[S.thr] || {}) }));
-
-function thrToggle() {
-  return `<div class="seg">${Object.entries(THR).map(([k, l]) =>
-    `<button data-act="thr" data-v="${k}" aria-pressed="${S.thr === k}">${l}</button>`).join('')}</div>`;
-}
+const rowsData = () => S.models.map(m => ({ m, params: S.metrics[m]?.params, ...(testOf(m) || {}) }));
 
 function viewOverview() {
   const rows = rowsData();
   const best = k => rows.reduce((a, r) => (r[k] ?? -1) > (a?.[k] ?? -1) ? r : a, null);
-  const bAuc = best('auc'), bBacc = best('balanced_accuracy'), bMc = best('multiclass_bacc'), bSens = best('sensitivity'), bSpec = best('specificity');
+  const bMc = best('multiclass_bacc'), bAuc = best('auc'), bF1 = best('f1'), bMel = best('mel_sensitivity'), bMal = best('malignant_auc');
   const stat = (k, r, key) => `<div class="card stat"><div class="k">${k}</div><div class="v">${r ? num(r[key]) : '—'}</div><div class="s">${r ? esc(r.m) : ''}</div></div>`;
 
   const sorted = [...rows].sort((a, b) => {
     const k = S.sort.key, va = k === 'm' ? a.m : (a[k] ?? -Infinity), vb = k === 'm' ? b.m : (b[k] ?? -Infinity);
     return (va < vb ? -1 : va > vb ? 1 : 0) * S.sort.dir;
   });
-  const bestOf = Object.fromEntries(COLS.filter(c => c[0] !== 'threshold').map(([k]) => [k, Math.max(...rows.map(r => r[k] ?? -1))]));
+  const bestOf = Object.fromEntries(COLS.map(([k]) => [k, Math.max(...rows.map(r => r[k] ?? -1))]));
   const arrow = k => S.sort.key === k ? `<span class="arr"> ${S.sort.dir < 0 ? '↓' : '↑'}</span>` : '';
   const head = `<tr><th data-act="sort" data-k="m">Model${arrow('m')}</th>${COLS.map(([k, l]) =>
     `<th data-act="sort" data-k="${k}">${l}${arrow(k)}</th>`).join('')}<th data-act="sort" data-k="params">Params${arrow('params')}</th></tr>`;
   const body = sorted.map(r => `<tr data-act="open" data-m="${esc(r.m)}"><td class="name">${esc(r.m)}</td>${COLS.map(([k]) =>
-    `<td class="${k !== 'threshold' && r[k] === bestOf[k] ? 'best' : ''}">${num(r[k])}</td>`).join('')}<td>${r.params != null ? (r.params / 1e6).toFixed(1) + ' M' : '—'}</td></tr>`).join('');
+    `<td class="${r[k] === bestOf[k] ? 'best' : ''}">${num(r[k])}</td>`).join('')}<td>${r.params != null ? (r.params / 1e6).toFixed(1) + ' M' : '—'}</td></tr>`).join('');
 
   return `
-    <div class="toolbar"><span class="sub">Test set metrics</span><span class="spacer"></span>${thrToggle()}</div>
+    <div class="toolbar"><span class="sub">Test set metrics (prediction = highest-probability class)</span></div>
     <div class="grid stats">
       <div class="card stat"><div class="k">Models</div><div class="v">${rows.length}</div><div class="s">evaluated</div></div>
-      ${stat('Best macro AUC', bAuc, 'auc')}${stat('Best bAcc one-vs-rest', bBacc, 'balanced_accuracy')}${stat('Best multiclass bAcc', bMc, 'multiclass_bacc')}${stat('Highest sensitivity', bSens, 'sensitivity')}${stat('Highest specificity', bSpec, 'specificity')}
+      ${stat('Best multiclass bAcc', bMc, 'multiclass_bacc')}${stat('Best macro AUC', bAuc, 'auc')}${stat('Best macro F1', bF1, 'f1')}${stat('Highest melanoma sens.', bMel, 'mel_sensitivity')}${stat('Best malignant AUC', bMal, 'malignant_auc')}
     </div>
     <h2>Comparison</h2>
     <div class="card tablewrap"><table><thead>${head}</thead><tbody>${body}</tbody></table></div>
     <h2>Project chart</h2>
     <div class="card" id="bar-host"></div>
-    <p class="note">${THR[S.thr]} · click a metric in the legend to toggle its bar; click a model to open its details.</p>
+    <p class="note">Click a metric in the legend to toggle its bar; click a model to open its details.</p>
     ${viewTraining()}`;
 }
 
@@ -525,6 +539,7 @@ const OLD_TEXT = {
   'AUC macro de validação': 'Macro AUC (validation)',
   'BCEWithLogitsLoss (pos_weight por classe)': 'BCEWithLogitsLoss (per-class pos_weight)',
   'bAcc multiclasse de validação (desempate: AUC macro)': 'Multiclass bAcc (validation); tie-break: macro AUC',
+  'F1 macro de validação (desempate: AUC macro)': 'Macro F1 (validation); tie-break: macro AUC',
   'mAP de validação (desempate: AUC macro)': 'mAP (validation); tie-break: macro AUC',
 };
 const monitorText = v => OLD_TEXT[v] ?? String(v);
@@ -603,8 +618,8 @@ function mountOverview() {
   const host = $('#bar-host'); if (!host) return;
   const cs = getComputedStyle(host);
   const width = host.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-  // Mesma ordem do main.py: AUC decrescente.
-  const rows = rowsData().filter(r => BAR_KEYS.some(k => Number.isFinite(r[k]))).sort((a, b) => (b.auc ?? -1) - (a.auc ?? -1));
+  // Mesma ordem do main.py: bAcc multiclasse decrescente.
+  const rows = rowsData().filter(r => BAR_KEYS.some(k => Number.isFinite(r[k]))).sort((a, b) => (b.multiclass_bacc ?? -1) - (a.multiclass_bacc ?? -1));
   const left = $('.scroll', host)?.scrollLeft || 0;
   host.replaceChildren(barChart(rows, width));
   const scroll = $('.scroll', host); if (scroll) scroll.scrollLeft = left;
@@ -615,7 +630,7 @@ function viewCurves() {
     `<button class="chip" data-act="chip" data-m="${esc(m)}" aria-pressed="${S.sel.has(m)}"><i style="background:${S.color[m]}"></i>${esc(m)}</button>`).join('');
   return `
     <div class="toolbar">
-      <select data-sel="curve">${Object.entries(CURVES).map(([k, [l]]) => `<option value="${k}" ${k === S.curve ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select data-sel="curve">${Object.entries(CURVES).filter(([k]) => S.models.some(m => S.hist[m]?.[k])).map(([k, [l]]) => `<option value="${k}" ${k === S.curve ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <div class="chips">${chips}</div>
     </div>
     <div class="card" id="curve-host"></div>
@@ -631,23 +646,21 @@ function mountCurves() {
 function viewModels() {
   const m = S.current;
   if (!m) return '<div class="empty">No models.</div>';
-  const t = S.metrics[m]?.[S.thr], h = S.hist[m];
-  const cards = t ? [['Macro AUC', t.auc], ['mAP', t.map], ['Exact match', t.exact_match], ['bAcc one-vs-rest', t.balanced_accuracy], ['Multiclass bAcc', t.multiclass_bacc], ['Sensitivity', t.sensitivity],
-    ['Specificity', t.specificity], ['Precision', t.precision], ['F1', t.f1], ['Accuracy', t.accuracy], ['Hamming loss', t.hamming_loss]]
-    .map(([k, v]) => `<div class="card stat"><div class="k">${k}</div><div class="v">${num(v)}</div></div>`).join('') : '';
+  const t = testOf(m), h = S.hist[m];
+  const ci = k => t.ci95?.[k] ? `<div class="s">95% CI ${num(t.ci95[k][0])} – ${num(t.ci95[k][1])}</div>` : '';
+  const cards = t ? COLS.map(([k, l]) => `<div class="card stat"><div class="k">${l}</div><div class="v">${num(t[k])}</div>${ci(k)}</div>`).join('') : '';
   let cm = '';
   if (t?.per_class) {
-    const f = (v, d) => num(v, d ?? 3), cell = (v, d) => `<td>${f(v, d)}</td>`;
-    cm = `<table><thead><tr><th>Class</th><th>Positives</th><th>AUC</th><th>AP</th><th>Sens.</th><th>Spec.</th><th>Precision</th><th>F1</th><th>Threshold</th><th>TP</th><th>FP</th><th>FN</th><th>TN</th></tr></thead><tbody>${
-      Object.entries(t.per_class).map(([c, p]) => { const [[tn, fp], [fn, tp]] = p.confusion;
-        return `<tr><td>${esc(c)}</td><td>${p.support}</td>${cell(p.auc)}${cell(p.ap)}${cell(p.sensitivity)}${cell(p.specificity)}${cell(p.precision)}${cell(p.f1)}${cell(p.threshold, 2)}<td>${tp}</td><td>${fp}</td><td>${fn}</td><td>${tn}</td></tr>`; }).join('')}</tbody></table>`;
+    cm = `<table><thead><tr><th>Class</th><th>Images</th><th>Recall</th><th>Precision</th><th>F1</th><th>AUC</th></tr></thead><tbody>${
+      Object.entries(t.per_class).map(([c, p]) =>
+        `<tr><td>${esc(c)}</td><td>${p.support}</td>${[p.recall, p.precision, p.f1, p.auc].map(v => `<td>${num(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
   }
   let hist = '', info = '';
   if (h?.val_auc?.length) {
     // melhor época gravada pelo treino (depende de --monitor); históricos antigos: maior AUC
     const bi = h.best_epoch ? h.best_epoch - 1 : h.val_auc.indexOf(Math.max(...h.val_auc));
-    const monKey = { auc: 'val_auc', bacc_mc: 'val_bacc_mc', map: 'val_map' }[h.monitor] ?? 'val_auc';
-    const monName = { val_auc: 'AUC', val_bacc_mc: 'multiclass bAcc', val_map: 'mAP' }[monKey];
+    const monKey = { auc: 'val_auc', bacc_mc: 'val_bacc_mc', f1: 'val_f1', map: 'val_map' }[h.monitor] ?? 'val_auc';
+    const monName = { val_auc: 'AUC', val_bacc_mc: 'multiclass bAcc', val_f1: 'macro F1', val_map: 'mAP' }[monKey];
     info = `<div class="grid stats" style="margin-top:12px">
       <div class="card stat"><div class="k">Epochs run</div><div class="v">${h.val_auc.length}</div></div>
       <div class="card stat"><div class="k">Best epoch</div><div class="v">${bi + 1}</div></div>
@@ -657,17 +670,17 @@ function viewModels() {
       <div class="card"><div class="sub">Loss</div><div id="h-loss"></div></div>
       <div class="card"><div class="sub">Validation</div><div id="h-val"></div></div></div>`;
   }
-  const imgs = [['history.png', 'Training curves'], ['roc.png', 'Per-class ROC curves'], ['confusion.png', 'Per-class confusion matrices'], ['confusion_full.png', 'Full confusion matrix']]
+  const imgs = [['history.png', 'Training curves'], ['roc.png', 'Per-class ROC curves'], ['confusion.png', 'Confusion matrix'], ['confusion_full.png', 'Full confusion matrix (older runs)']]
     .filter(([p]) => has(`${m}/${p}`)).map(([p, l]) =>
       `<figure><img data-act="zoom" src="${urlFor(`${m}/${p}`)}" alt="${l}" onerror="this.closest('figure').remove()" loading="lazy"><figcaption>${l}</figcaption></figure>`).join('');
 
   return `
     <div class="toolbar">
       <select data-sel="model">${S.models.map(x => `<option ${x === m ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
-      <span class="spacer"></span>${thrToggle()}
+      
     </div>
     <div class="grid stats">${cards}</div>${info}
-    ${cm ? `<div class="card tablewrap" style="margin-top:12px"><div class="sub" style="margin-bottom:10px">Per-class metrics (test, ${esc(THR[S.thr])}; TP/FP/FN/TN = true/false positives/negatives)</div>${cm}</div>` : ''}
+    ${cm ? `<div class="card tablewrap" style="margin-top:12px"><div class="sub" style="margin-bottom:10px">Per-class metrics (test)</div>${cm}</div>` : ''}
     ${hist}
     ${imgs ? `<h2>Generated images</h2><div class="grid gallery">${imgs}</div>` : ''}
     ${has(`${m}/summary.txt`) ? `<h2>Architecture</h2><details data-lazy="${esc(m)}/summary.txt"><summary>torchinfo summary</summary><pre></pre></details>` : ''}`;
@@ -677,7 +690,7 @@ function mountModels() {
   const mk = (id, keys) => { const host = $(id); if (!host) return;
     host.replaceChildren(lineChart(keys.map(([k, name, color]) => ({ name, color, values: h[k] || [] })), { height: 240, yFmt: v => v.toFixed(2) })); };
   mk('#h-loss', [['train_loss', 'train', PALETTE[0]], ['val_loss', 'validation', PALETTE[1]]]);
-  mk('#h-val', [['val_auc', 'AUC', PALETTE[0]], ['val_bacc', 'bAcc one-vs-rest', PALETTE[2]], ['val_bacc_mc', 'Multiclass bAcc', PALETTE[3]], ['val_map', 'mAP', PALETTE[4]]]);
+  mk('#h-val', [['val_bacc_mc', 'Multiclass bAcc', PALETTE[3]], ['val_auc', 'AUC', PALETTE[0]], ['val_f1', 'Macro F1', PALETTE[2]]]);
 }
 
 function viewFiles() {
@@ -721,7 +734,6 @@ $('#main').addEventListener('click', e => {
     case 'pick': $('#picker').click(); return;
     case 'sort': S.sort = { key: d.k, dir: S.sort.key === d.k ? -S.sort.dir : (d.k === 'm' ? 1 : -1) }; break;
     case 'open': S.current = d.m; S.tab = 'models'; break;
-    case 'thr': S.thr = d.v; break;
     case 'metric':   // redesenha só o gráfico, mantendo a rolagem e o foco
       S.hidden.has(d.k) ? S.hidden.delete(d.k) : S.hidden.add(d.k);
       mountOverview(); $(`[data-act="metric"][data-k="${d.k}"]`).focus({ preventScroll: true }); return;

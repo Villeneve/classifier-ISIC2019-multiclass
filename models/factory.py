@@ -8,7 +8,7 @@ class Fp32Linear(nn.Linear):
     """Linear que roda sempre em float32, mesmo dentro de um autocast.
 
     Usada na camada de saída: em bf16 o logit só teria ~3 dígitos de precisão, o que cria muitos empates nas
-    probabilidades (AUC, ROC, limiar de Youden). As chaves do state_dict são as de um nn.Linear comum.
+    probabilidades (AUC, ROC). As chaves do state_dict são as de um nn.Linear comum.
     """
 
     def forward(self, x):

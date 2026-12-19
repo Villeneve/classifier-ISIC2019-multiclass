@@ -3,6 +3,8 @@ import json
 import os
 import shutil
 
+from engine.metrics import upgrade
+
 
 def _read_json(path):
     """Conteúdo do .json, ou None se não existir ou estiver inválido."""
@@ -57,6 +59,8 @@ def merge_summary(out_dir, new):
         if res is not None:
             merged[name] = res
     merged.update(new)
+
+    merged = {name: upgrade(res) for name, res in merged.items()}
 
     tmp = path + ".tmp"
     with open(tmp, "w") as f:

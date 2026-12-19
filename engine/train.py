@@ -9,7 +9,7 @@ from tqdm import tqdm
 
 from data.augment import augment_train, preprocess_eval
 from config import MONITORS
-from engine.metrics import multilabel_metrics
+from engine.metrics import evaluate
 from models.factory import freeze_backbone_norm, set_backbone_trainable
 
 
@@ -47,7 +47,7 @@ def fit(model, fwd, loaders, cfg, size, class_weight, classes, out_dir):
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.epochs)
 
-    hist = {k: [] for k in ("train_loss", "val_loss", "val_auc", "val_bacc", "val_bacc_mc", "val_map", "lr")}
+    hist = {k: [] for k in ("train_loss", "val_loss", "val_auc", "val_bacc_mc", "val_f1", "lr")}
     mon_label, mon_hist, _ = MONITORS[cfg.monitor]
     best, best_ep, bad, ckpt = (-1.0, -1.0), 0, 0, os.path.join(out_dir, "best.pt")
 
@@ -74,14 +74,12 @@ def fit(model, fwd, loaders, cfg, size, class_weight, classes, out_dir):
         sched.step()
 
         p, y, vloss = predict(fwd, loaders["val"], device, size, criterion, desc="val")
-        vm = multilabel_metrics(y, p, 0.5, classes)  # médias entre classes (macro)
-        auc, bacc = vm["auc"] if vm["auc"] is not None else 0.0, vm["balanced_accuracy"] or 0.0
-        bacc_mc = vm["multiclass_bacc"] or 0.0  # acurácia balanceada multiclasse (argmax) na validação
-        vmap = vm["map"] or 0.0
-        for k, v in zip(hist, (run / max(n, 1), vloss, auc, bacc, bacc_mc, vmap, opt.param_groups[0]["lr"])):
+        vm = evaluate(y, p, classes)
+        auc, bacc_mc, f1 = vm["auc"] or 0.0, vm["multiclass_bacc"] or 0.0, vm["f1"] or 0.0
+        for k, v in zip(hist, (run / max(n, 1), vloss, auc, bacc_mc, f1, opt.param_groups[0]["lr"])):
             hist[k].append(float(v))
         print(f"ep {ep + 1:02d} | train {hist['train_loss'][-1]:.4f} | val {vloss:.4f} "
-              f"| AUC macro {auc:.4f} | bAcc macro {bacc:.4f} | bAcc_mc {bacc_mc:.4f} | mAP {vmap:.4f}", end="")
+              f"| bAcc_mc {bacc_mc:.4f} | AUC macro {auc:.4f} | F1 macro {f1:.4f}", end="")
 
         # Melhor época = maior valor da métrica monitorada; com outra que não a AUC, a AUC desempata.
         score = (hist[mon_hist][-1], auc if cfg.monitor != "auc" else 0.0)
