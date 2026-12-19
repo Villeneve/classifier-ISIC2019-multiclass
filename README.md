@@ -1,7 +1,31 @@
-# Classificador ISIC-2019 multilabel
+# 🔬 Classificador ISIC-2019
 
-Projeto em PyTorch para comparar arquiteturas (CNNs e ViT) na classificação **multilabel** do ISIC-2019: um único
-modelo prevê, de uma vez, a presença de cada uma das 8 classes (`MEL NV BCC AK BKL DF VASC SCC`).
+> Qual lesão de pele é essa? Treine, compare e visualize **28 arquiteturas** (CNNs e transformers) em imagens de
+> dermatoscopia do ISIC-2019, com um único comando.
+
+Python 3.10 · PyTorch · CUDA com bf16 · visualizador web sem dependências
+
+```bash
+python main.py   # treina os 7 modelos ★ e compara os resultados
+```
+
+**Navegue:** [Ambiente](#-ambiente-alvo) · [Dataset](#-dataset) · [Uso](#-uso) · [Arquiteturas](#-arquiteturas) ·
+[Visualizador](#-visualizador-de-resultados-viewerindexhtml) · [Augmentation](#-data-augmentation) ·
+[Métricas](#-métricas) · [Saídas](#-saídas-outputs)
+
+## 🎯 O que o projeto faz
+Cada imagem é classificada em uma das 8 classes:
+
+| Sigla | Lesão |
+|-------|-------|
+| `MEL` | melanoma |
+| `NV` | nevo melanocítico (pinta) |
+| `BCC` | carcinoma basocelular |
+| `AK` | ceratose actínica |
+| `BKL` | ceratose benigna |
+| `DF` | dermatofibroma |
+| `VASC` | lesão vascular |
+| `SCC` | carcinoma espinocelular |
 
 - **Saída:** 8 logits, um por classe, passando por um softmax: as probabilidades somam 1 e cada imagem tem uma
   única classe.
@@ -11,9 +35,9 @@ modelo prevê, de uma vez, a presença de cada uma das 8 classes (`MEL NV BCC AK
   da classe no treino)).
 - **Limiar:** um por classe (índice de Youden na validação), aplicado no teste.
 - **Métrica monitorada (melhor época e early stopping):** escolhida por `--monitor` (padrão: bAcc multiclasse da
-  validação; ver [Escolha da melhor época](#escolha-da-melhor-época---monitor)).
+  validação; ver [Escolha da melhor época](#-escolha-da-melhor-época---monitor)).
 
-## Ambiente-alvo
+## 💻 Ambiente-alvo
 RTX 5060 Ti 16 GB, Ubuntu 24.04, AMD FX-8320E, 32 GB RAM, Python 3.10.
 
 ```bash
@@ -22,7 +46,7 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install torchinfo tqdm numpy matplotlib
 ```
 
-## Dataset
+## 📦 Dataset
 O projeto usa os arquivos originais do ISIC-2019 em `ISIC-2019/` (link simbólico na raiz do projeto, ignorado pelo git):
 
 ```
@@ -39,17 +63,17 @@ ln -s /caminho/real/da/pasta/ISIC-2019 ISIC-2019
   causa da CPU fraca), redimensionado (lado menor = 450, antialias) com recorte central quadrado e salvo em
   `cache/{train,test}_450.npy` (uint8 `[N,3,450,450]`, ~15 GB + ~5 GB, lido com mmap). As próximas execuções
   só leem o cache. `--rebuild-cache` refaz o cache uma única vez por execução (não a cada modelo).
-- **Rótulo multilabel:** vetor multi-hot com as 8 classes, na ordem `MEL NV BCC AK BKL DF VASC SCC`.
-- **Classes descartadas:** por padrão, só **UNK** (sem rótulo; ver [`--drop`](#descartar-classes---drop)).
+- **Rótulo:** vetor multi-hot com as 8 classes, na ordem `MEL NV BCC AK BKL DF VASC SCC`.
+- **Classes descartadas:** por padrão, só **UNK** (sem rótulo; ver [`--drop`](#-descartar-classes---drop)).
 - **Validação:** 15% do `train/`, separada **por lesão** (`lesion_id` do Metadata) para não vazar imagens da mesma
   lesão entre treino e validação, estratificada pela classe principal da lesão, seed fixa. O `test/` é usado só no teste final.
   Os ids de cada split ficam em `outputs/split.json`.
 
-## GPU
+## 🎮 GPU
 Padrão: GPU **1** (RTX 5060 Ti). Use `--gpu 0` para a outra. O índice segue a ordem do `nvidia-smi`
 (`CUDA_DEVICE_ORDER=PCI_BUS_ID` é definido em `main.py`) e o nome da GPU é impresso ao iniciar.
 
-## Uso
+## 🚀 Uso
 ```bash
 # smoke test (pasta própria, para não substituir um resultado real)
 python main.py --models resnet50 --epochs 1 --subset 200 --out-dir outputs/smoke
@@ -70,7 +94,7 @@ python main.py --clear --all
 Opções úteis: `--gpu`, `--data-root`, `--models` ou `--all` (um ou outro), `--embedd`, `--clear`, `--out-dir`, `--epochs`, `--lr`, `--patience`, `--monitor`, `--freeze-epochs`, `--batch-size`,
 `--img-size`, `--num-workers`, `--drop`, `--cache-dir`, `--rebuild-cache`, `--cache-ram` (cache inteiro na RAM, ~15 GB), `--compile`, `--no-pretrained`, `--seed`.
 
-### Descartar classes (`--drop`)
+### 🚮 Descartar classes (`--drop`)
 Remove do treino, da validação **e do teste** as imagens que tenham alguma das classes indicadas (colunas do
 `GroundTruth.csv`) e tira essas classes da saída do modelo (que passa a ter menos logits).
 Aceita uma ou várias, sem diferenciar maiúsculas: `mel nv bcc ak bkl df vasc scc unk`.
@@ -87,7 +111,7 @@ python main.py --drop ak df vasc        # remove unk, ak, df e vasc: 4 classes
 - Execuções com `--drop` diferentes usam conjuntos e saídas diferentes e não são comparáveis. O cache não precisa ser
   refeito.
 
-### Escolha da melhor época (`--monitor`)
+### 🏆 Escolha da melhor época (`--monitor`)
 Define qual métrica **da validação** escolhe o checkpoint (`best.pt`) e conta a paciência do early stopping:
 
 | Valor | Métrica |
@@ -113,7 +137,7 @@ python main.py --monitor auc         # comportamento das versões anteriores (AU
 - A cada época o terminal mostra AUC macro, bAcc macro, bAcc multiclasse e mAP da validação, e as quatro são salvas
   em `history.json` (`val_auc`, `val_bacc`, `val_bacc_mc`, `val_map`).
 
-### Idade como entrada extra (`--embedd`)
+### 🎂 Idade como entrada extra (`--embedd`)
 Com `--embedd`, o modelo recebe a imagem e a idade do paciente (`age_approx` dos `Metadata.csv` de treino **e de
 teste**), dividida por 100:
 
@@ -138,7 +162,7 @@ python main.py --models resnet50 --embedd
   lado a lado no visualizador.
 - Sem `--embedd`, o treinamento é o mesmo de antes.
 
-### Execuções acumuladas
+### 📚 Execuções acumuladas
 Os resultados em `outputs/` são **mantidos entre execuções** (exceto com `--clear`). Cada execução escreve apenas
 nos modelos pedidos:
 
@@ -155,7 +179,7 @@ Cuidados:
   as antigas; rode esse modelo de novo.
 - Para remover um modelo, apague a pasta dele e o `summary.json` (que é reconstruído na próxima execução).
 
-### Limpar os resultados (`--clear`)
+### 🧹 Limpar os resultados (`--clear`)
 `--clear` **apaga todo o conteúdo** da pasta de saída (`outputs/` ou a de `--out-dir`) e então treina. Não pede
 confirmação e não tem volta: os checkpoints `best.pt` e subpastas como `outputs/smoke/` também são apagados.
 
@@ -164,7 +188,7 @@ confirmação e não tem volta: os checkpoints `best.pt` e subpastas como `outpu
 - A limpeza é recusada se a pasta contiver o projeto, o diretório atual, o dataset, o cache ou a pasta pessoal, ou
   se não for vazia e não tiver nenhum resultado do projeto (proteção contra um `--out-dir` errado).
 
-## Estrutura
+## 📂 Estrutura
 ```
 main.py              orquestra: summary, treino, teste e comparação por modelo
 config.py            hiperparâmetros, modelos, tamanhos de entrada e batch por modelo
@@ -180,7 +204,7 @@ viewer/index.html    visualizador web dos resultados (ver seção abaixo)
 snapshot.sh          gera o snapshot .html dos resultados pelo terminal
 ```
 
-## Arquiteturas
+## 🧠 Arquiteturas
 Todos usam pesos ImageNet (exigem internet na primeira execução) e se escolhem com `--models`.
 Sem `--models`, rodam os 7 modelos padrão (marcados com ★); com `--all`, rodam todos os 28 da tabela
 (as variantes `_bn` contam separadamente).
@@ -223,7 +247,7 @@ máquina. Os batches dos modelos maiores foram reduzidos por estimativa; se falt
 Em `inception_v3` e `googlenet`, os classificadores auxiliares são removidos. A **Xception não está disponível**:
 o torchvision não a inclui.
 
-## Visualizador de resultados (`viewer/index.html`)
+## 📊 Visualizador de resultados (`viewer/index.html`)
 Página única (sem dependências) para explorar o que o `main.py` gera em `outputs/`: tabela comparativa
 ordenável, gráfico de barras por modelo (gerado dos `.json`, com métricas liga/desliga na legenda), curvas por época sobrepostas, detalhe por modelo (métricas, matriz de
 confusão por classe, imagens `history/roc/confusion.png`, torchinfo), visualização dos `.json` e download de um
@@ -248,7 +272,7 @@ python -m http.server 8000     # depois abra http://localhost:8000/viewer/
 Se o treino roda em outra máquina: `ssh -L 8000:localhost:8000 usuario@servidor`, rode o servidor lá e abra
 `http://localhost:8000/viewer/` localmente (ou copie `outputs/` e use a forma 2).
 
-### Snapshot pelo terminal (`snapshot.sh`)
+### 📸 Snapshot pelo terminal (`snapshot.sh`)
 Gera o mesmo `.html` autossuficiente sem abrir o navegador, útil no servidor depois do treino:
 
 ```bash
@@ -260,7 +284,7 @@ Gera o mesmo `.html` autossuficiente sem abrir o navegador, útil no servidor de
 Precisa apenas de `python3`. Como não há uma página aberta para copiar, o snapshot abre na visão padrão (Visão
 geral, limiar de Youden, todas as métricas ligadas).
 
-## Data augmentation
+## 🎨 Data augmentation
 Implementada em `data/augment.py` (`augment_train`), roda na GPU, só no **treino**. Cada imagem do batch recebe
 seus próprios valores aleatórios, sorteados de novo a cada época. `U(a, b)` = sorteio uniforme entre `a` e `b`.
 
@@ -287,16 +311,16 @@ Ordem de aplicação:
   `efficientnet_v2_s` (384); `--img-size` altera.
 - **Validação e teste** (`preprocess_eval`) não têm augmentation: divisão por 255 → redimensionamento direto para o
   tamanho do modelo (bilinear com antialias) → normalização ImageNet.
-- Antes de tudo, o cache já deixou as imagens quadradas em 450 px (ver [Dataset](#dataset)); isso não é augmentation.
+- Antes de tudo, o cache já deixou as imagens quadradas em 450 px (ver [Dataset](#-dataset)); isso não é augmentation.
 - Não são usados: mudança de matiz (hue), blur, ruído, random erasing, MixUp, CutMix nem test-time augmentation.
 
-## Decisões de projeto
+## 💡 Decisões de projeto
 - **Saída de C logits** (C = classes usadas, 8 por padrão) com `CrossEntropyLoss(weight)`, onde `weight[c]`
   = N / (C × positivos da classe `c` no treino), para o desbalanceamento. Classes raras (DF, VASC) recebem pesos
   altos; se o treino ficar instável, é o primeiro ponto a ajustar.
 - **Augmentation na GPU**: a CPU do alvo é fraca; o DataLoader só entrega tensores uint8 e
   rotação, flip, zoom, brilho, contraste e saturação são aplicados por amostra no batch em `cuda`
-  (detalhes em [Data augmentation](#data-augmentation)).
+  (detalhes em [Data augmentation](#-data-augmentation)).
 - **Velocidade/memória**: bf16, `channels_last`, `cudnn.benchmark`, `torch.compile` opcional.
 - **Treino**: AdamW + CosineAnnealing, early stopping e melhor checkpoint pela métrica de `--monitor` (validação).
 - **`--freeze-epochs`**: nessas épocas só a cabeça treina e os BatchNorm do extrator ficam em modo `eval` (as
@@ -304,7 +328,7 @@ Ordem de aplicação:
 - **Limiar**: um por classe, escolhido na validação (índice de Youden) e aplicado no teste; métricas em 0,5 também
   são salvas. Classe sem positivos (ou sem negativos) na validação usa 0,5.
 
-### Por que `torch.autocast(..., enabled=device.type == "cuda")`?
+### 🤔 Por que `torch.autocast(..., enabled=device.type == "cuda")`?
 O `autocast` executa as operações em precisão reduzida (aqui bfloat16) para ganhar velocidade e
 economizar VRAM na GPU. O argumento `enabled` permite **usar o mesmo código em qualquer dispositivo**
 sem `if/else` espalhados:
@@ -320,7 +344,7 @@ bf16 não precisa de `GradScaler`. A **camada de saída** (`Fp32Linear`) roda em
 em bf16 os logits teriam só ~3 dígitos de precisão e gerariam muitos empates nas probabilidades (AUC, ROC e
 limiar de Youden).
 
-## Métricas
+## 📏 Métricas
 Cada classe é avaliada como um problema binário próprio (presente × ausente), com limiar próprio. O `metrics.json`
 guarda, em `test_youden` e `test_0.5`:
 
@@ -352,7 +376,7 @@ próprio, uma mesma imagem costuma passar do limiar de várias classes, o que re
 também fica alta porque a maioria dos pares (imagem, classe) é negativa; prefira a bAcc multiclasse, o AUC e o AP.
 O `confusion_argmax` mostra o desempenho como num problema multiclasse.
 
-## Saídas (`outputs/`)
+## 📁 Saídas (`outputs/`)
 ```
 split.json  summary.json  comparison.png
 <modelo>/best.pt  history.json  history.png  metrics.json  roc.png  confusion.png  confusion_full.png  summary.txt
