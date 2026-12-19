@@ -1,4 +1,4 @@
-"""Criação de modelos torchvision com cabeça de C logits (um por classe, multilabel)."""
+"""Criação de modelos torchvision com cabeça de C logits (um por classe, multiclasse)."""
 import torch
 import torch.nn as nn
 import torchvision.models as tvm

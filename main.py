@@ -1,4 +1,4 @@
-"""Compara arquiteturas na classificação multilabel (8 classes) do ISIC-2019.
+"""Compara arquiteturas na classificação multiclasse (8 classes) do ISIC-2019.
 
 Exemplos (dataset em ./ISIC-2019, GPU 1 por padrão; o cache de imagens é criado na 1ª execução):
     python main.py --models resnet50 --epochs 1 --subset 200   # smoke test

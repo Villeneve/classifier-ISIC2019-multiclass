@@ -1,4 +1,4 @@
-"""Dataset ISIC-2019 multilabel a partir dos arquivos originais (JPEG + CSV).
+"""Dataset ISIC-2019 multiclasse a partir dos arquivos originais (JPEG + CSV).
 
 Espera em `data_root` (link simbólico `ISIC-2019/`):
     train/ISIC_2019_Training_Input/*.jpg   train/ISIC_2019_Training_GroundTruth.csv   train/ISIC_2019_Training_Metadata.csv
@@ -8,7 +8,7 @@ Pipeline:
 1. Os JPEGs (tamanhos variados) são decodificados uma única vez (nvjpeg na GPU, por causa da CPU fraca),
    redimensionados (lado menor -> `cache_size`, recorte central quadrado) e gravados em um cache
    uint8 [N,3,S,S] (.npy, lido com mmap) em `cache_dir`. As execuções seguintes só leem o cache.
-2. Rótulo multilabel: vetor multi-hot [C] com uma coluna por classe (MEL, NV, BCC, AK, BKL, DF, VASC, SCC),
+2. Rótulo: vetor one-hot [C] com uma coluna por classe (MEL, NV, BCC, AK, BKL, DF, VASC, SCC),
    lido direto das colunas do GroundTruth.csv (sem `argmax`). As imagens que tenham alguma classe de `cfg.drop`
    são removidas e essas colunas saem do vetor (padrão: só UNK). Linhas UNK ou sem classe são sempre removidas.
 3. Validação = parte do treino, separada por *lesão* (lesion_id do Metadata) para evitar vazamento
@@ -80,9 +80,9 @@ def kept_classes(drop):
 
 
 def check_drop(drop):
-    """Garante que sobram ao menos 2 classes para o problema multilabel."""
+    """Garante que sobram ao menos 2 classes para o problema multiclasse."""
     if len(kept_classes(drop)) < 2:
-        raise ValueError(f"--drop {' '.join(drop)} deixa menos de 2 classes: o classificador multilabel "
+        raise ValueError(f"--drop {' '.join(drop)} deixa menos de 2 classes: o classificador multiclasse "
                          "precisa de ao menos duas")
 
 
